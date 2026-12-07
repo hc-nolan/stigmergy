@@ -46,16 +46,60 @@ export type EventsQuery = { sessionId: SessionId; limit?: number } & (
 
 export interface EventPage {
   sessionId: SessionId;
-  /** In `seq` order. */
+  /** In `seq` order, contiguous. */
   events: StoredEvent[];
   /** The session's newest `seq` when the page was read; 0 for an empty log. */
   tail: number;
-  /** Older events exist before the first one on this page. */
-  more: boolean;
+  /** Events exist before the first one on this page. */
+  older: boolean;
+  /** Events exist after the last one on this page (it ended before `tail`). */
+  newer: boolean;
 }
 
-/** What the hub sends a client. Only `event` is part of a transcript. */
+// Envelope ----------------------------------------------------------------------------------
+
+/**
+ * What a client sends the hub. `id` is the client's own, unique per connection, and the hub
+ * answers each message with exactly one reply carrying it. See docs/decisions/0010.
+ */
+export type ClientMessage =
+  /**
+   * Accepted (`ok`) means the hub took the command, not that the agent did it: a refusal the
+   * agent reports later arrives as an event (a `notice`, a `question-result`) in the transcript.
+   */
+  | { type: "command"; id: number; sessionId: SessionId; command: ClientCommand }
+  /** Read a page. Answered with a `page` reply. */
+  | { type: "events"; id: number; query: EventsQuery }
+  /**
+   * Follow a session live from `after`. The hub sends every event with a higher `seq`, catching
+   * up from the log first, in order and with no gaps, then the session's `session` and `queue`
+   * frames. Following again replaces the earlier follow.
+   */
+  | { type: "follow"; id: number; sessionId: SessionId; after: number }
+  | { type: "unfollow"; id: number; sessionId: SessionId };
+
+export type ClientErrorCode =
+  | "unauthorized"
+  | "not-found"
+  | "bad-request"
+  /** The session's harness has no capability for this command: reported, not answerable. */
+  | "unsupported"
+  | "failed";
+
+export interface ClientError {
+  code: ClientErrorCode;
+  message: string;
+}
+
+export type ClientReply =
+  | { type: "ok"; id: number }
+  | { type: "page"; id: number; page: EventPage }
+  | { type: "error"; id: number; error: ClientError };
+
+/** What the hub sends a client: replies, and frames. Only `event` is part of a transcript. */
 export type HubFrame =
+  | ClientReply
+  /** One event of a followed session. */
   | { type: "event"; sessionId: SessionId; event: StoredEvent }
   /** The session's row, whole. Live state: broadcast on change, never stored. */
   | { type: "session"; session: SessionInfo }
@@ -63,3 +107,14 @@ export type HubFrame =
   | { type: "queue"; sessionId: SessionId; items: QueuedMessage[] }
   /** Show this on the device. About an event, not part of the transcript. */
   | { type: "notify"; id: string; title: string; body: string; tag: string };
+
+/**
+ * What a client does with a followed session's event, given the last `seq` it applied:
+ * `apply` the next one, `skip` one it already has (a page and the follow overlapped), or `gap`
+ * when one is missing, in which case it follows again from `last`. `seq` is contiguous per
+ * session, so this is the whole ordering rule.
+ */
+export function placeEvent(last: number, seq: number): "apply" | "skip" | "gap" {
+  if (seq === last + 1) return "apply";
+  return seq <= last ? "skip" : "gap";
+}

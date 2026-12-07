@@ -60,3 +60,14 @@ describe("session ids", () => {
     expect(bad).toBe("desk");
   });
 });
+
+describe("session id edge cases", () => {
+  it("mint only from a lowercase v4 uuid", () => {
+    expect(() => mintSessionId("desk", UUID.toUpperCase())).toThrow(TypeError);
+    expect(() => mintSessionId("desk", "0b9e7c1a-3f2d-1c5e-8a7b-1c2d3e4f5a6b")).toThrow(TypeError);
+  });
+
+  it("do not parse a second colon into the uuid", () => {
+    expect(parseSessionId("a:b:c")).toBeUndefined();
+  });
+});

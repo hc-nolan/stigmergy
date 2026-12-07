@@ -2,6 +2,7 @@ import type { SessionStatus } from "./session.ts";
 import type {
   DeskPromptKind,
   LimitWindow,
+  PermissionKind,
   PermissionOption,
   QuestionData,
   SubagentInfo,
@@ -27,6 +28,7 @@ export type SessionEvent =
       thinking?: string;
       thinkingMs?: number;
     }
+  /** `messageId` is the `id` of the `message` this streams into. */
   | { type: "delta"; messageId: string; text: string }
   | { type: "thinking"; messageId: string; text: string }
   /**
@@ -49,13 +51,14 @@ export type SessionEvent =
   | {
       type: "permission";
       id: string;
-      kind: "select" | "confirm" | "input" | "editor";
+      kind: PermissionKind;
       title: string;
       message?: string;
       options?: PermissionOption[];
       placeholder?: string;
       prefill?: string;
-      timeout?: number;
+      /** How long the agent waits for an answer before it gives up. */
+      timeoutMs?: number;
     }
   | { type: "permission-resolved"; id: string; decision: string }
   /** The agent is waiting for the operator to answer these questions. */
@@ -83,7 +86,11 @@ export type SessionEvent =
       type: "notice";
       level: "info" | "warning" | "error";
       message: string;
-      /** A notice that may be sent again: a client replaces the one with this id, never appends a copy. */
+      /**
+       * A notice that may be sent again. Each send is its own stored event, so the log stays
+       * append-only and a reindex reproduces every copy. A reader shows only the copy with the
+       * highest `seq` per id, so a live stream, a page and a replay all converge on one line.
+       */
       id?: string;
     };
 

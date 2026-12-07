@@ -9,6 +9,9 @@ export interface PermissionOption {
 /** The dialogs a harness can raise on the host's own screen; `custom` is an extension's own. */
 export type DeskPromptKind = "select" | "confirm" | "input" | "editor" | "custom";
 
+/** The dialogs a permission card can be. Unlike a desk prompt, the client can answer every one. */
+export type PermissionKind = Exclude<DeskPromptKind, "custom">;
+
 /** One option of a question the agent put to the operator. */
 export interface QuestionOption {
   label: string;

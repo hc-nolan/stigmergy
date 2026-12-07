@@ -17,7 +17,7 @@ export function supportedProtocolVersions(current: number = PROTOCOL_VERSION): n
 export function isSupportedProtocolVersion(
   value: unknown,
   current: number = PROTOCOL_VERSION,
-): value is number {
+): boolean {
   return typeof value === "number" && supportedProtocolVersions(current).includes(value);
 }
 

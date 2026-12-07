@@ -5,24 +5,35 @@ import type { SessionId } from "./session-id.ts";
 
 /**
  * The largest message either side sends, in bytes of its JSON text. Senders cap and chunk below
- * it; readers accept up to it. Anything that can grow without bound (a raw frame, a file, a
- * companion bundle, exec output) is split by its sender.
+ * it; readers accept up to it. Anything that can grow without bound is split by its sender, in
+ * both directions: a frame to or from the agent, a file, a companion bundle, exec output.
  */
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
 /**
- * The largest payload one message carries, in raw bytes, before base64. Base64 grows it by a
- * third; the rest of `MAX_FRAME_BYTES` is room for the envelope.
+ * The largest binary payload one message carries (`fs.read`, `companion.install`), in bytes
+ * before base64. Base64 grows it by a third; the rest of `MAX_FRAME_BYTES` is the envelope.
  */
 export const MAX_CHUNK_BYTES = 512 * 1024;
 
-/** Split bytes into chunks of at most `max`, in order. Empty input is one empty chunk. */
+/**
+ * The largest `data` of one raw record, and of one `relay.input` part, in UTF-8 bytes of the
+ * string. JSON escaping can grow a string up to six times (`\u0000`), and a record still has to
+ * fit in one message with its envelope, so this is well under a sixth of `MAX_FRAME_BYTES`. A
+ * longer frame goes as parts marked `more`.
+ */
+export const MAX_RECORD_BYTES = 128 * 1024;
+
+/**
+ * Split bytes into chunks of at most `max`, in order. Empty input is one empty chunk. Each chunk
+ * is a copy, so the caller may reuse the source buffer while the chunks are still being sent.
+ */
 export function chunkBytes(bytes: Uint8Array, max: number = MAX_CHUNK_BYTES): Uint8Array[] {
   if (!Number.isInteger(max) || max <= 0) throw new RangeError(`bad chunk size: ${max}`);
-  if (bytes.length === 0) return [bytes];
+  if (bytes.length === 0) return [bytes.slice()];
   const chunks: Uint8Array[] = [];
   for (let start = 0; start < bytes.length; start += max) {
-    chunks.push(bytes.subarray(start, start + max));
+    chunks.push(bytes.slice(start, start + max));
   }
   return chunks;
 }
@@ -45,7 +56,7 @@ export type RawRecord =
       /** `data` is base64 (bytes that are not valid UTF-8 on their own). Absent: UTF-8 text. */
       encoding?: "base64";
       /**
-       * The frame was longer than a record may be: it continues in the next record of the same
+       * The frame was longer than `MAX_RECORD_BYTES`: it continues in the next record of the same
        * `dir`. The reader joins the parts before translating.
        */
       more?: true;
@@ -144,9 +155,14 @@ export interface HostdOps {
   "relay.spawn": { params: { sessionId: SessionId } & RelaySpec; result: RelayInfo };
   "relay.list": { params: Record<string, never>; result: RelayInfo[] };
   "relay.stop": { params: { sessionId: SessionId }; result: { stopped: boolean } };
-  /** `frame` is logged as an `in` record, then written to the agent. */
+  /**
+   * Write one frame to the agent. A frame longer than `MAX_RECORD_BYTES` (a prompt with images)
+   * is sent as parts, every part but the last marked `more`. Each part is logged as an `in`
+   * record as it arrives; the relay writes the joined frame to the agent after the last one.
+   * `offset` is where the part's record starts in the raw log.
+   */
   "relay.input": {
-    params: { sessionId: SessionId; frame: string; encoding?: "base64" };
+    params: { sessionId: SessionId; frame: string; encoding?: "base64"; more?: true };
     result: { offset: number };
   };
   "relay.read": {
@@ -155,7 +171,10 @@ export interface HostdOps {
     /** Where the read stopped: the `after` to resume from. */
     result: { next: number };
   };
-  /** One chunk of a file per call: read on from `offset + data length` until `eof`. */
+  /**
+   * One chunk of a file per call, at most `MAX_CHUNK_BYTES`. Read on from `offset` plus the
+   * **decoded** length of `data` (not its base64 length) until `eof`.
+   */
   "fs.read": {
     params: { path: string; offset?: number; length?: number };
     result: { data: string; encoding: "base64"; size: number; eof: boolean };
@@ -172,6 +191,8 @@ export interface HostdOps {
       cwd?: string;
       env?: Record<string, string>;
       stdin?: string;
+      /** `stdin` is base64. Absent: UTF-8 text. */
+      stdinEncoding?: "base64";
       timeoutMs?: number;
     };
     stream: ExecOutput;

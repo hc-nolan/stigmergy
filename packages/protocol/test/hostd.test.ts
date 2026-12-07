@@ -10,6 +10,7 @@ import {
   isRawExit,
   MAX_CHUNK_BYTES,
   MAX_FRAME_BYTES,
+  MAX_RECORD_BYTES,
   type RawChunk,
   type RawRecord,
 } from "../src/index.ts";
@@ -89,5 +90,37 @@ describe("chunking", () => {
   it("sends an empty payload as one empty chunk, and refuses a bad size", () => {
     expect(chunkBytes(new Uint8Array(0))).toHaveLength(1);
     expect(() => chunkBytes(new Uint8Array(1), 0)).toThrow(RangeError);
+  });
+});
+
+describe("review follow-ups", () => {
+  it("copies chunks, so reusing the source buffer cannot corrupt a send in flight", () => {
+    const source = Uint8Array.from([1, 2, 3, 4]);
+    const chunks = chunkBytes(source, 2);
+    source.fill(0);
+    expect(chunks.map((chunk) => [...chunk])).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+  });
+
+  it("refuses a non-integer chunk size", () => {
+    expect(() => chunkBytes(new Uint8Array(4), 1.5)).toThrow(RangeError);
+  });
+
+  it("keeps a worst-case escaped record inside one message", () => {
+    // Every byte a control character: JSON writes each as six (`\u0000`).
+    const data = "\u0000".repeat(MAX_RECORD_BYTES);
+    const chunk: RawChunk = { offset: 0, next: 1, record: { ts: Date.now(), dir: "out", data } };
+    const message = JSON.stringify({ type: "stream", id: 1, item: chunk });
+    expect(new TextEncoder().encode(message).length).toBeLessThan(MAX_FRAME_BYTES);
+  });
+
+  it("sends a frame larger than one record to the agent as parts", () => {
+    const parts: HostdParams<"relay.input">[] = [
+      { sessionId: "desk:0b9e7c1a-3f2d-4c5e-8a7b-1c2d3e4f5a6b", frame: '{"a":', more: true },
+      { sessionId: "desk:0b9e7c1a-3f2d-4c5e-8a7b-1c2d3e4f5a6b", frame: "1}" },
+    ];
+    expect(JSON.parse(parts.map((part) => part.frame).join(""))).toEqual({ a: 1 });
   });
 });
