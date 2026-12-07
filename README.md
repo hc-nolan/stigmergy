@@ -2,6 +2,12 @@
 
 # Stigmergy
 
-Bring whatever agent runtime you like. Stigmergy is the layer on top: a shared trace your agents leave and read, a console to watch them, and a desk where the decisions come to you.
+> In biology, **stigmergy** is how ants coordinate with no one in charge: each leaves a
+> pheromone mark that influences the behaviour of the ants that walk the same
+> path in the future ([Wikipedia](https://en.wikipedia.org/wiki/Stigmergy)).
 
-Early. Nothing to install yet.
+
+Stigmergy is an opinionated LLM meta-harness. It wraps around whichever agent
+harness you want to use (Pi, OpenCode, Claude Code, more in the future). Every
+session leaves behind a trail of decisions and learnings that influence future
+ones.
