@@ -1,0 +1,12 @@
+{
+  "name": "@stigmergy-dev/harness-claude",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The claude harness.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

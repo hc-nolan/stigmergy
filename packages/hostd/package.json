@@ -1,0 +1,12 @@
+{
+  "name": "@stigmergy-dev/hostd",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The host daemon and relay, bundled to one file.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

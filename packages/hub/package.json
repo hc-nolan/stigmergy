@@ -1,0 +1,12 @@
+{
+  "name": "@stigmergy-dev/hub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The hub: server, sessions, event log, hosts, recipes, watchers.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

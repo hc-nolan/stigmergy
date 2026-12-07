@@ -1,0 +1,12 @@
+{
+  "name": "@stigmergy-dev/tracker-github-issues",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The GitHub Issues tracker.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}
