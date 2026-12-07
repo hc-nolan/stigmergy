@@ -13,6 +13,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0006](0006-node-version.md)       | Node: 24 and later LTS lines                                   |
 | [0007](0007-typescript-version.md) | TypeScript pinned to 6.0                                       |
 | [0008](0008-web-build.md)          | Web: SvelteKit with adapter-static, as a client-only SPA       |
+| [0009](0009-hostd-protocol.md)     | The hostd protocol: messages, versions, raw log and limits     |
 
 New records copy this shape:
 
