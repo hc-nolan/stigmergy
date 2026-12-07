@@ -4,8 +4,8 @@ Status: accepted · 2026-12-07
 
 ## Context
 
-The unscoped name `stigmergy` and the `@stigmergy` scope on npm both belong to other people. The
-GitHub organization is `stigmergy-dev`.
+The unscoped name `stigmergy` and the `@stigmergy` scope on npm both belong to other people.
+`@stigmergy-dev` was free, and is now registered to this project.
 
 ## Decision
 
