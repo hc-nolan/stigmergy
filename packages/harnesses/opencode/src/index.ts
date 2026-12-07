@@ -1,0 +1,2 @@
+// The opencode harness.
+export {};

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+.svelte-kit/
+coverage/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.claude/settings.local.json

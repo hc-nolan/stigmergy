@@ -1,0 +1,2 @@
+// The claude harness.
+export {};

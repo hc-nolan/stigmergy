@@ -1,0 +1,29 @@
+# Decisions
+
+Short records of choices that shape the code. Each one says what was decided, why, and what it costs.
+A decision changes through a new record that supersedes the old one, not by editing it.
+
+| #                                  | Decision                                                       |
+| ---------------------------------- | -------------------------------------------------------------- |
+| [0001](0001-license.md)            | License: Apache-2.0                                            |
+| [0002](0002-npm-scope.md)          | npm scope `@stigmergy-dev`, published as `@stigmergy-dev/cli`  |
+| [0003](0003-bundler.md)            | tsdown for single-file bundles; the file's hash is its version |
+| [0004](0004-test-runner.md)        | Vitest for unit and component tests, Playwright for e2e        |
+| [0005](0005-lint-format.md)        | Biome for lint and format, svelte-check for Svelte             |
+| [0006](0006-node-version.md)       | Node: 24 and later LTS lines                                   |
+| [0007](0007-typescript-version.md) | TypeScript pinned to 6.0                                       |
+| [0008](0008-web-build.md)          | Web: SvelteKit with adapter-static, as a client-only SPA       |
+
+New records copy this shape:
+
+```md
+# NNNN. Title
+
+Status: accepted · YYYY-MM-DD
+
+## Context
+
+## Decision
+
+## Consequences
+```

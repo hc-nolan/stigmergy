@@ -5,17 +5,17 @@
 
 ## Files
 
-| File | Size | Shape | Use |
-|---|---|---|---|
-| `favicon.svg` | vector | rounded tile | Modern browsers' favicon |
-| `favicon.ico` | 16, 32, 48 | rounded tile | Legacy browsers, `/favicon.ico` fallback |
-| `favicon-16.png`, `-32`, `-48` | px | rounded tile | PNG favicons, docs sites |
-| `icon-192.png`, `icon-512.png` | px | rounded tile | Web app manifest |
-| `apple-touch-icon.png` | 180 | full-bleed square | iOS home screen (iOS rounds the corners itself) |
-| `github-avatar.png` | 500 | full-bleed square | GitHub org/repo avatar (GitHub crops to a circle) |
-| `social-1024.png` | 1024 | full-bleed square | App stores, social profiles, large previews |
-| `stigmergy-icon.svg` | vector | rounded tile (rx 14) | Master, rounded |
-| `stigmergy-icon-square.svg` | vector | full-bleed square | Master, for platforms that apply their own mask |
+| File                           | Size       | Shape                | Use                                               |
+| ------------------------------ | ---------- | -------------------- | ------------------------------------------------- |
+| `favicon.svg`                  | vector     | rounded tile         | Modern browsers' favicon                          |
+| `favicon.ico`                  | 16, 32, 48 | rounded tile         | Legacy browsers, `/favicon.ico` fallback          |
+| `favicon-16.png`, `-32`, `-48` | px         | rounded tile         | PNG favicons, docs sites                          |
+| `icon-192.png`, `icon-512.png` | px         | rounded tile         | Web app manifest                                  |
+| `apple-touch-icon.png`         | 180        | full-bleed square    | iOS home screen (iOS rounds the corners itself)   |
+| `github-avatar.png`            | 500        | full-bleed square    | GitHub org/repo avatar (GitHub crops to a circle) |
+| `social-1024.png`              | 1024       | full-bleed square    | App stores, social profiles, large previews       |
+| `stigmergy-icon.svg`           | vector     | rounded tile (rx 14) | Master, rounded                                   |
+| `stigmergy-icon-square.svg`    | vector     | full-bleed square    | Master, for platforms that apply their own mask   |
 
 ## `mark/` — the mark alone, no tile
 

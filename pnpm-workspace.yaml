@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - packages/harnesses/*
+  - packages/forges/*
+  - packages/trackers/*
+  - "!packages/harnesses"
+  - "!packages/forges"
+  - "!packages/trackers"

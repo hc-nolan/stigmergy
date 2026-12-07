@@ -1,0 +1,2 @@
+// The forgejo forge.
+export {};
