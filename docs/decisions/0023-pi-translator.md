@@ -1,6 +1,6 @@
 # 0023. The pi translator: raw frames into events
 
-Status: proposed · 2026-12-08
+Status: accepted · 2026-12-08
 
 ## Context
 
@@ -128,5 +128,4 @@ The four questions this record opened with are decided, and the decision above i
    the text.
 4. **`usage` and `context`** are written per turn at `agent_end`, not per message.
 
-Remaining: acceptance of the record as a whole. That flips the status line to `accepted` and unblocks
-the implementation.
+Remaining: none. Accepted with the four questions above settled, which is what this record now says.
