@@ -1,6 +1,6 @@
 # 0003. tsdown for single-file bundles; the file's hash is its version
 
-Status: accepted · 2026-12-07
+Status: accepted · 2026-12-07 · its hash is superseded by [0011](0011-content-hash.md)
 
 ## Context
 

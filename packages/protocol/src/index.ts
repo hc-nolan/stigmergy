@@ -4,6 +4,7 @@
 export * from "./capability.ts";
 export * from "./client.ts";
 export * from "./events.ts";
+export * from "./hash.ts";
 export * from "./hostd.ts";
 export * from "./session.ts";
 export * from "./session-id.ts";
