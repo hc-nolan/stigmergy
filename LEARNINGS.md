@@ -2,10 +2,11 @@
 
 What a session worked out the hard way, so the next one does not have to.
 
-This file is a **rail, not the memory**. It has no provenance, no conditions and no feedback: it cannot
-say which session learned something, when it stops being true, or whether it ever worked. The trace
-described in [docs/architecture.md](docs/architecture.md#memory) is where findings and procedures
-belong, and this file is deleted when that lands. Do not build anything that depends on it growing.
+This file is a **rail, not the memory**. A condition written here is prose: nothing reads it, nothing
+records which session or commit it came from, and nothing ever tells you whether the advice worked. The
+trace described in [docs/architecture.md](docs/architecture.md#memory) is where findings and procedures
+belong — with provenance the hub fills in, conditions it can check, and feedback that ranks them — and
+this file is deleted when that lands. Do not build anything that depends on it growing.
 
 ## What belongs here
 

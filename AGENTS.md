@@ -62,8 +62,10 @@ These are not preferences. Changing one means changing
   not belong here.
 
 **This is a public repository from its first commit.** No personal paths, hostnames, domains, handles,
-mailboxes or real session screenshots. CI enforces it (`pnpm guards`), and a guard failure is a real
-failure.
+mailboxes or real session screenshots. `pnpm guards` fails on the shapes it knows — a home directory, a
+personal checkout directory, one personal handle, consumer mailbox domains — and it reads text files, so
+a screenshot is never scanned. Treat it as a backstop for an accidental `git add`, not as review:
+whatever it does not cover is still yours to check. A guard failure is a real failure.
 
 ## Commands
 
@@ -109,7 +111,9 @@ A decision changes through a new record that supersedes the old one, never by ed
 ## LEARNINGS.md
 
 [LEARNINGS.md](LEARNINGS.md) holds what a session learned that the next one should not have to work out
-again — but only when it passes the three-part test. Treat the file as a rail: the trace in
-[architecture § Memory](docs/architecture.md#memory) is where this belongs, with the session it came
-from and the conditions it holds under, and this file goes away once that lands. Do not build
-anything that depends on it.
+again — but only when it passes the three-part test. Treat it as a rail: a prose condition and a link
+are discipline, not a mechanism, because nothing reads them, nothing records which session or commit an
+entry came from, and nothing ever says whether it worked. The trace in
+[architecture § Memory](docs/architecture.md#memory) is where this belongs, with provenance the hub
+fills in and conditions it can check, and this file goes away once that lands. Do not build anything
+that depends on it.
