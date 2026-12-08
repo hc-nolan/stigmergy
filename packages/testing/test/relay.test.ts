@@ -349,4 +349,33 @@ describe("the fake relay's raw log", () => {
       }),
     ).rejects.toMatchObject({ code: "not-found" });
   });
+
+  it("refuses a companion name or hash that could leave the companions directory", async () => {
+    const client = await start();
+    const hash = await contentHash(new Uint8Array([1]));
+    for (const companion of [
+      { name: "../../evil", hash },
+      { name: "a/b", hash },
+      { name: "claude", hash: "../../../evil" },
+      { name: "claude", hash: `sha256-${"0".repeat(64)}` },
+    ]) {
+      await expect(
+        client.call("relay.spawn", {
+          sessionId: mintSessionId("test"),
+          argv: [],
+          cwd: iso.home,
+          companion: companion as never,
+        }),
+      ).rejects.toMatchObject({ code: "bad-params" });
+      await expect(
+        client.call("companion.install", {
+          ...(companion as { name: string; hash: never }),
+          index: 0,
+          last: true,
+          chunk: "AQ==",
+          encoding: "base64",
+        }),
+      ).rejects.toMatchObject({ code: "bad-params" });
+    }
+  });
 });

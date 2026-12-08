@@ -240,7 +240,10 @@ export async function runExec(
   const onAbort = (): void => {
     child.kill("SIGKILL");
   };
-  ctx.signal.addEventListener("abort", onAbort, { once: true });
+  // A cancel can arrive while the child was still starting: the signal is aborted already then,
+  // and a listener added now would never fire.
+  if (ctx.signal.aborted) onAbort();
+  else ctx.signal.addEventListener("abort", onAbort, { once: true });
   const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
     child.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
   });
@@ -317,16 +320,23 @@ export class Companions {
     this.#dir = dir;
   }
 
-  path(name: string, hash: ContentHash): string {
+  /**
+   * Where a companion lives. Its name and hash become a file name, so both are checked here,
+   * for every caller: neither can carry a `/` or `..` out of the companions directory.
+   */
+  path(name: unknown, hash: unknown): string {
+    if (typeof name !== "string" || !COMPANION_NAME.test(name)) {
+      throw badParams("companion name must be a plain file name");
+    }
+    if (!isContentHash(hash)) throw badParams("companion hash must be a content hash");
     return join(this.#dir, `${name}-${hash}.mjs`);
   }
 
   async install(raw: unknown): Promise<HostdResult<"companion.install">> {
     const params = record(raw);
     const name = string(params, "name");
-    if (!COMPANION_NAME.test(name)) throw badParams("name must be a plain file name");
-    const hash = params.hash;
-    if (!isContentHash(hash)) throw badParams("hash must be a content hash");
+    const hash = params.hash as ContentHash;
+    const path = this.path(name, hash);
     const index = optional(params, "index", isOffset, "a chunk index");
     if (index === undefined) throw badParams("index must be a chunk index");
     const last = optional(params, "last", isBoolean, "a boolean");
@@ -361,7 +371,6 @@ export class Companions {
     }
     await mkdir(this.#dir, { recursive: true });
     // Written aside and renamed, so a half-written bundle never has the final name.
-    const path = this.path(name, hash);
     await writeFile(`${path}.partial`, bundle);
     await rename(`${path}.partial`, path);
     return { stored: true };

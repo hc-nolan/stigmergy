@@ -2,6 +2,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { contentHash, type ExecOutput, MAX_CHUNK_BYTES } from "@stigmergy-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import { runExec } from "../src/fake-host/ops.ts";
 import {
   FAKE_PI_VERSION,
   FakeHost,
@@ -126,6 +127,21 @@ describe("exec", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     running.cancel();
     expect(await running.result).toMatchObject({ signal: "SIGKILL" });
+  });
+
+  it("kills a run whose cancel arrived while the child was still starting", async () => {
+    await start();
+    // The signal is aborted before runExec gets to listen for it.
+    const controller = new AbortController();
+    controller.abort();
+    const startedAt = Date.now();
+    const exit = await runExec(
+      { argv: ["sleep", "5"] },
+      { signal: controller.signal, stream: () => {}, protocolVersion: 1 },
+      { env: iso.env, cwd: iso.home },
+    );
+    expect(exit).toMatchObject({ signal: "SIGKILL" });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 
   it("answers not-found for a command that doesn't exist", async () => {

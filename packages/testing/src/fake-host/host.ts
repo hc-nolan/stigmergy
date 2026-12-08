@@ -198,12 +198,13 @@ export class FakeHost {
     );
     let command = argv;
     if (companion) {
-      const name = string(companion as Record<string, unknown>, "name");
-      const hash = (companion as Record<string, unknown>).hash;
-      if (!isString(hash)) throw badParams("companion.hash must be a content hash");
-      const path = this.companions.path(name, hash as ContentHash);
+      const { name, hash } = companion as Record<string, unknown>;
+      const path = this.companions.path(name, hash);
       if (!existsSync(path)) {
-        throw new HostdFailure("not-found", `companion ${name} ${hash} is not installed`);
+        throw new HostdFailure(
+          "not-found",
+          `companion ${String(name)} ${String(hash)} is not installed`,
+        );
       }
       // The companion runs under this hostd's node; argv is its arguments.
       command = [process.execPath, path, ...argv];
