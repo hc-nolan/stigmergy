@@ -5,20 +5,7 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type ContentHash,
-  type HelloReply,
-  type HostdErrorCode,
-  type HostdOp,
-  type HostdToHub,
-  isHostdOp,
-  isSessionId,
-  PROTOCOL_VERSION,
-  type SessionId,
-} from "@stigmergy-dev/protocol";
-import type { Isolation } from "../isolation.ts";
-import { connectPair, type HostdSide, type HubConnection } from "./connection.ts";
-import { badParams, HostdFailure } from "./failure.ts";
+import type { HostdSide, HubConnection } from "@stigmergy-dev/hostd";
 import {
   Companions,
   fsList,
@@ -35,7 +22,21 @@ import {
   record,
   runExec,
   string,
-} from "./ops.ts";
+} from "@stigmergy-dev/hostd";
+import {
+  type ContentHash,
+  type HelloReply,
+  type HostdErrorCode,
+  type HostdOp,
+  type HostdToHub,
+  isHostdOp,
+  isSessionId,
+  PROTOCOL_VERSION,
+  type SessionId,
+} from "@stigmergy-dev/protocol";
+import type { Isolation } from "../isolation.ts";
+import { badParams, HostdFailure } from "./failure.ts";
+import { connectPair } from "./pair.ts";
 import { FakeRelay } from "./relay.ts";
 
 /** The hash a fake hostd reports unless told otherwise: obviously not a real bundle's. */

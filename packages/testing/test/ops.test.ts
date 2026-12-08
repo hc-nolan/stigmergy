@@ -1,8 +1,8 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runExec } from "@stigmergy-dev/hostd";
 import { contentHash, type ExecOutput, MAX_CHUNK_BYTES } from "@stigmergy-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { runExec } from "../src/fake-host/ops.ts";
 import {
   FAKE_PI_VERSION,
   FakeHost,

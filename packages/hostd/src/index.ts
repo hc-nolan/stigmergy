@@ -4,6 +4,12 @@
 // `@stigmergy-dev/testing` reuses its byte handling so the fake and the real thing cannot drift.
 
 export * from "./failure.ts";
+export * from "./hostd/client.ts";
+export * from "./hostd/connection.ts";
+export * from "./hostd/descriptor.ts";
+export * from "./hostd/hostd.ts";
+export * from "./hostd/ops.ts";
+export * from "./hostd/server.ts";
 export * from "./paths.ts";
 export * from "./relay/agent.ts";
 export * from "./relay/client.ts";

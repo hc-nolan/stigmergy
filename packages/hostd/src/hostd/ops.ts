@@ -1,11 +1,11 @@
-// The fake hostd's operations other than `relay.*`: fs, exec, inventory and
-// companion install. Each runs for real against the machine the test runs on.
+// hostd's operations other than `relay.*`: fs, exec, inventory and companion install. There is no
+// scoping and no sandbox (ADR 0021): a parameter is checked for shape and nothing else, because the
+// host already runs whatever an agent asks it to.
 
 import { execFile, spawn } from "node:child_process";
 import { watch } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { isBase64, toParts } from "@stigmergy-dev/hostd";
 import {
   type ContentHash,
   contentHash,
@@ -20,7 +20,8 @@ import {
   MAX_CHUNK_BYTES,
   type Probe,
 } from "@stigmergy-dev/protocol";
-import { badParams, fromSystemError, HostdFailure } from "./failure.ts";
+import { badParams, fromSystemError, HostdFailure } from "../failure.ts";
+import { isBase64, toParts } from "../relay/raw.ts";
 
 export interface OpContext {
   signal: AbortSignal;
@@ -163,10 +164,16 @@ export async function fsWatch(roots: Roots, raw: unknown, ctx: OpContext): Promi
 
 // exec --------------------------------------------------------------------------------------
 
+/** How much of a run's output hostd streams before it calls the run done and kills it. */
+export const MAX_EXEC_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+/** A run nobody asked a deadline for: long enough for a clone or a build's first minute. */
+export const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+
 export async function runExec(
   raw: unknown,
   ctx: OpContext,
-  base: { env: Record<string, string>; cwd: string },
+  base: { env: Record<string, string>; cwd: string; timeoutMs?: number },
 ): Promise<ExecExit> {
   const params = record(raw);
   const argv = optional(params, "argv", isArgv, "a list of strings");
@@ -180,7 +187,10 @@ export async function runExec(
     (value): value is "base64" => value === "base64",
     '"base64"',
   );
-  const timeoutMs = optional(params, "timeoutMs", isOffset, "a number of ms");
+  const timeoutMs =
+    optional(params, "timeoutMs", isOffset, "a number of ms") ??
+    base.timeoutMs ??
+    DEFAULT_EXEC_TIMEOUT_MS;
   if (stdin !== undefined && stdinEncoding === "base64" && !isBase64(stdin)) {
     throw badParams("stdin is not base64");
   }
@@ -201,27 +211,35 @@ export async function runExec(
       ? undefined
       : Buffer.from(stdin, stdinEncoding === "base64" ? "base64" : "utf8"),
   );
+  let streamed = 0;
+  let truncated = false;
   const forward = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
-    for (const part of toParts(chunk)) {
+    if (truncated) return;
+    const room = MAX_EXEC_OUTPUT_BYTES - streamed;
+    const part = chunk.length > room ? chunk.subarray(0, Math.max(0, room)) : chunk;
+    for (const pieces of toParts(part)) {
       const item: ExecOutput = {
         stream,
-        data: part.data,
-        ...(part.encoding ? { encoding: part.encoding } : {}),
+        data: pieces.data,
+        ...(pieces.encoding ? { encoding: pieces.encoding } : {}),
       };
       ctx.stream(item);
+    }
+    streamed += part.length;
+    // Over the cap: the run is no longer ours to finish, and saying so beats pretending.
+    if (streamed >= MAX_EXEC_OUTPUT_BYTES) {
+      truncated = true;
+      child.kill("SIGKILL");
     }
   };
   child.stdout.on("data", forward("stdout"));
   child.stderr.on("data", forward("stderr"));
 
   let timedOut = false;
-  const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          child.kill("SIGKILL");
-        }, timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
   const onAbort = (): void => {
     child.kill("SIGKILL");
   };
@@ -234,7 +252,12 @@ export async function runExec(
   });
   clearTimeout(timer);
   ctx.signal.removeEventListener("abort", onAbort);
-  return { code, signal, ...(timedOut ? { timedOut: true } : {}) };
+  return {
+    code,
+    signal,
+    ...(timedOut ? { timedOut: true } : {}),
+    ...(!timedOut && truncated ? { truncated: true as const } : {}),
+  };
 }
 
 // inventory ---------------------------------------------------------------------------------

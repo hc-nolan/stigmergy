@@ -71,6 +71,11 @@ export class RelayClient {
     return this.#protocolVersion;
   }
 
+  /** Whether the socket is gone: a relay that ended, or one that was closed here. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
   async info(): Promise<RelayInfo> {
     return this.#request("info", {});
   }

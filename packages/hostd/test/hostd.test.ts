@@ -1,0 +1,343 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  type ContentHash,
+  contentHash,
+  type ExecExit,
+  type ExecOutput,
+  mintSessionId,
+  type RawChunk,
+} from "@stigmergy-dev/protocol";
+import { type Isolation, useIsolation } from "@stigmergy-dev/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  companionsDir,
+  HostdClient,
+  type HostdDescriptor,
+  hostdDescriptorPath,
+  readHostdDescriptor,
+} from "../src/index.ts";
+
+// The real hostd, as a process: loopback, a token, and the fake pi for anything that needs an
+// agent. What is exercised is what a hub would get.
+
+const MAIN = resolve(import.meta.dirname, "..", "src", "main.ts");
+const HOSTD_HASH = `sha384-${"0".repeat(96)}` as ContentHash;
+
+interface Running {
+  child: ChildProcess;
+  descriptor: HostdDescriptor;
+  client: HostdClient;
+  /** Everything hostd has said on stderr so far, for a failure message. */
+  stderr(): string;
+}
+
+const running: Running[] = [];
+let isolation: Isolation;
+
+afterEach(async () => {
+  for (const hostd of running.splice(0)) {
+    hostd.client.close();
+    hostd.child.kill("SIGKILL");
+  }
+  await isolation?.cleanup();
+});
+
+function startProcess(env: Record<string, string> = {}): ChildProcess {
+  return spawn(
+    process.execPath,
+    [MAIN, "--hostd", "--hash", HOSTD_HASH, "--root", isolation.home],
+    {
+      cwd: isolation.dir,
+      env: { ...isolation.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+}
+
+async function start(token?: string, env: Record<string, string> = {}): Promise<Running> {
+  let said = "";
+  const child = startProcess(env);
+  child.stderr?.on("data", (chunk: Buffer) => {
+    said += chunk.toString("utf8");
+  });
+  const path = hostdDescriptorPath(HOSTD_HASH, isolation.env);
+  const descriptor = await waitFor(
+    () => readHostdDescriptor(path),
+    "a descriptor",
+    5000,
+    () => said,
+  );
+  const client = await HostdClient.connect(descriptor.url, token ?? descriptor.token);
+  const hostd: Running = { child, descriptor, client, stderr: () => said };
+  running.push(hostd);
+  return hostd;
+}
+
+async function waitFor<T>(
+  probe: () => T | undefined | false | Promise<T | undefined | false>,
+  what: string,
+  ms = 5000,
+  onTimeout?: () => string,
+): Promise<T> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const value = await probe();
+    if (value) return value;
+    await sleep(10);
+  }
+  throw new Error(`timed out waiting for ${what}${onTimeout?.() ?? ""}`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+/** Follow a read until `until` says it has seen enough, then cancel it and take the result. */
+async function readUntil(
+  client: HostdClient,
+  sessionId: ReturnType<typeof mintSessionId>,
+  after: number,
+  until: (items: RawChunk[]) => boolean,
+): Promise<{ items: RawChunk[]; result: { next: number } }> {
+  const pending = client.request("relay.read", { sessionId, after, follow: true });
+  const items: RawChunk[] = [];
+  for await (const item of pending.items) {
+    items.push(item);
+    if (until(items)) pending.cancel();
+  }
+  return { items, result: await pending.result };
+}
+
+/** Stream items and the result of one request: what a caller of `exec` or `relay.read` sees. */
+async function collect<T, R>(pending: {
+  items: AsyncIterable<T>;
+  result: Promise<R>;
+}): Promise<{ items: T[]; result: R }> {
+  const items: T[] = [];
+  for await (const item of pending.items) items.push(item);
+  return { items, result: await pending.result };
+}
+
+describe("hostd", () => {
+  it("writes its descriptor after listening and refuses a wrong token", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    expect(hostd.descriptor).toMatchObject({
+      pid: hostd.child.pid,
+      hostdHash: HOSTD_HASH,
+      protocolVersion: 1,
+      token: expect.stringMatching(/^[0-9a-f]{16,}$/),
+    });
+    expect(hostd.descriptor.url).toMatch(/^tcp:\/\/127\.0\.0\.1:\d+$/);
+
+    await expect(
+      HostdClient.connect(hostd.descriptor.url, "wrong-token-value"),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+  });
+
+  it("runs the probes the hub sends, and always reports its own node", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const inventory = await hostd.client.call("inventory", {
+      harnesses: { pi: ["pi", "--version"], missing: ["no-such-harness", "--version"] },
+      tools: { sh: ["sh", "-c", "echo 9.9.9; echo ignored"] },
+    });
+    expect(inventory).toMatchObject({
+      os: process.platform,
+      arch: process.arch,
+      hostdHash: HOSTD_HASH,
+      protocolVersion: 1,
+      harnesses: { pi: "0.0.0-fake", missing: null },
+      tools: { sh: "9.9.9", node: process.version },
+      roots: [isolation.home],
+    });
+  });
+
+  it("exec streams output, reports the exit code, honours a timeout and caps output", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const ok = await collect<ExecOutput, ExecExit>(
+      hostd.client.request("exec", { argv: ["sh", "-c", "echo out; echo err >&2; exit 3"] }),
+    );
+    expect(text(ok.items, "stdout")).toBe("out\n");
+    expect(text(ok.items, "stderr")).toBe("err\n");
+    expect(ok.result).toMatchObject({ code: 3 });
+
+    const slow = await collect<ExecOutput, ExecExit>(
+      hostd.client.request("exec", { argv: ["sleep", "10"], timeoutMs: 100 }),
+    );
+    expect(slow.result.timedOut).toBe(true);
+
+    const flood = await collect<ExecOutput, ExecExit>(
+      hostd.client.request("exec", { argv: ["sh", "-c", "yes"], timeoutMs: 5000 }),
+    );
+    expect(flood.result.truncated).toBe(true);
+    expect(flood.result.timedOut).toBeUndefined();
+  });
+
+  it("reads and lists files the hostd user can reach, with no scoping", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const outside = join(isolation.dir, "outside.txt");
+    writeFileSync(outside, "visible");
+    const read = await hostd.client.call("fs.read", { path: outside });
+    expect(Buffer.from(read.data, "base64").toString()).toBe("visible");
+    const list = await hostd.client.call("fs.list", { path: isolation.dir });
+    expect(list.map((entry) => entry.name)).toContain("outside.txt");
+  });
+
+  it("never opens an existing relay log twice (spawn, list, stop)", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    const info = await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: ["pi"],
+      cwd: isolation.dir,
+    });
+    expect(info.sessionId).toBe(sessionId);
+    expect(info.agentPid).toBeGreaterThan(0);
+
+    expect((await hostd.client.call("relay.list", {})).map((relay) => relay.sessionId)).toEqual([
+      sessionId,
+    ]);
+    expect(await hostd.client.call("relay.stop", { sessionId })).toEqual({ stopped: true });
+    await waitFor(
+      async () => (await hostd.client.call("relay.list", {})).length === 0,
+      "the relay to be gone",
+    );
+  });
+
+  it("serves a finished session's log, which is how a tail survives a hub that was down", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: ["pi"],
+      cwd: isolation.dir,
+    });
+    await hostd.client.call("relay.input", {
+      sessionId,
+      frame: '{"id":"1","type":"prompt","message":"hi"}',
+    });
+    const live = await readUntil(hostd.client, sessionId, 0, (items) =>
+      items.some((chunk) => "dir" in chunk.record && chunk.record.data.includes("Hello world")),
+    );
+    expect(live.items.length).toBeGreaterThan(0);
+    await hostd.client.call("relay.stop", { sessionId });
+    await waitFor(
+      async () => (await hostd.client.call("relay.list", {})).length === 0,
+      "the relay to exit",
+    );
+
+    // No relay is left, so the read comes from the log on disk: the whole session, from 0, twice.
+    const first = await collect<RawChunk, { next: number }>(
+      hostd.client.request("relay.read", { sessionId, after: 0 }),
+    );
+    expect(first.items[0]?.record).toMatchObject({ dir: "in" });
+    expect(first.items.at(-1)?.record).toHaveProperty("exit");
+    const again = await collect<RawChunk, { next: number }>(
+      hostd.client.request("relay.read", { sessionId, after: 0 }),
+    );
+    expect(again.items).toEqual(first.items);
+    expect(again.result).toEqual(first.result);
+
+    await expect(hostd.client.call("relay.stop", { sessionId })).rejects.toMatchObject({
+      code: "not-found",
+    });
+  });
+
+  it("installs a companion by hash and runs it as the agent", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const bundle = Buffer.from(
+      'process.stdout.write(JSON.stringify({ type: "companion" }) + "\\n");\n',
+    );
+    const hash = await contentHash(bundle);
+    const half = Math.floor(bundle.length / 2);
+    for (const [index, bytes] of [bundle.subarray(0, half), bundle.subarray(half)].entries()) {
+      const stored = await hostd.client.call("companion.install", {
+        name: "fake-companion",
+        hash,
+        index,
+        last: index === 1,
+        chunk: bytes.toString("base64"),
+        encoding: "base64",
+      });
+      expect(stored.stored).toBe(index === 1);
+    }
+
+    const sessionId = mintSessionId("test");
+    await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: [],
+      cwd: isolation.dir,
+      companion: { name: "fake-companion", hash },
+    });
+    const read = await readUntil(hostd.client, sessionId, 0, (items) =>
+      items.some((chunk) => "dir" in chunk.record && chunk.record.data.includes("companion")),
+    );
+    expect(
+      read.items.some(
+        (chunk) => "dir" in chunk.record && chunk.record.data.includes('"companion"'),
+      ),
+    ).toBe(true);
+
+    const other = mintSessionId("test");
+    await expect(
+      hostd.client.call("relay.spawn", {
+        sessionId: other,
+        argv: ["pi"],
+        cwd: isolation.dir,
+        companion: { name: "missing", hash },
+      }),
+    ).rejects.toMatchObject({ code: "not-found" });
+  });
+
+  it("refuses a bundle that does not hash to what was claimed", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const hash = await contentHash(Buffer.from("the real bundle"));
+    await expect(
+      hostd.client.call("companion.install", {
+        name: "bad",
+        hash,
+        index: 0,
+        last: true,
+        chunk: Buffer.from("another bundle").toString("base64"),
+        encoding: "base64",
+      }),
+    ).rejects.toMatchObject({ code: "hash-mismatch" });
+    // Nothing was stored under the claimed hash, so a relay cannot be pointed at a lie.
+    await expect(
+      hostd.client.call("relay.spawn", {
+        sessionId: mintSessionId("test"),
+        argv: ["pi"],
+        cwd: isolation.dir,
+        companion: { name: "bad", hash },
+      }),
+    ).rejects.toMatchObject({ code: "not-found" });
+    expect(existsSync(join(companionsDir(isolation.env), `bad-${hash}.mjs`))).toBe(false);
+  });
+
+  it("removes its descriptor when it is asked to stop", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const path = hostdDescriptorPath(HOSTD_HASH, isolation.env);
+    expect(existsSync(path)).toBe(true);
+    hostd.child.kill("SIGTERM");
+    await new Promise((done) => hostd.child.once("exit", done));
+    expect(existsSync(path)).toBe(false);
+  });
+});
+
+function text(items: ExecOutput[], stream: "stdout" | "stderr"): string {
+  return Buffer.concat(
+    items
+      .filter((item) => item.stream === stream)
+      .map((item) => Buffer.from(item.data, item.encoding === "base64" ? "base64" : "utf8")),
+  ).toString();
+}

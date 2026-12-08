@@ -79,6 +79,9 @@ export class RelayServer {
     for (const request of this.#inflight.values()) {
       for (const inflight of request.values()) inflight.abort.abort();
     }
+    // A cancelled read answers with where it stopped, so give those answers a turn to be written
+    // before the sockets are ended.
+    await new Promise((resolve) => setImmediate(resolve));
     const ended = [...this.#connections].map(
       (socket) =>
         new Promise<void>((resolve) => {
