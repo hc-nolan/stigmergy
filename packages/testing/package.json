@@ -8,5 +8,15 @@
   "exports": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stigmergy-dev/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "vitest": "^5.1.2"
   }
 }

@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// The fake pi (src/fake-pi/main.ts), under the name a relay spawns.
+import "../src/fake-pi/main.ts";

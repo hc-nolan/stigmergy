@@ -1,0 +1,5 @@
+#!/bin/sh
+# The real claude CLI is not faked: a test that reaches it would pass locally and fail on a
+# machine without it. Drive the companion (claude-host) instead.
+echo "claude: not available under test isolation; use the fake claude-host" >&2
+exit 127

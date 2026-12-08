@@ -15,6 +15,8 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0008](0008-web-build.md)          | Web: SvelteKit with adapter-static, as a client-only SPA       |
 | [0009](0009-hostd-protocol.md)     | The hostd protocol: messages, versions, raw log and limits     |
 | [0010](0010-client-protocol.md)    | The hub ↔ client protocol: requests, replies and following     |
+| [0011](0011-content-hash.md)       | Content hashes are SHA-384, written `sha384-<hex>`             |
+| [0012](0012-test-fakes.md)         | Test fakes: harnesses, an in-process hostd, and isolation      |
 
 New records copy this shape:
 
