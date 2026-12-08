@@ -39,6 +39,21 @@ describe("redacting an event", () => {
     expect(redacted.match(new RegExp(REDACTED, "g"))?.length).toBeGreaterThanOrEqual(6);
   });
 
+  it("redacts a private key block, and everything after a truncated one", () => {
+    const block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+    expect(redactText(`before ${block} after`)).toBe(`before ${REDACTED} after`);
+    // A key cut off mid-block is still a key: the tail goes rather than leaking.
+    expect(redactText(`before ${block.slice(0, 40)} tail`)).toBe(`before ${REDACTED}`);
+  });
+
+  it("stays linear on a hostile string", () => {
+    // The shape a quadratic scan would choke on: thousands of unterminated headers.
+    expect(redactText("-----BEGIN PRIVATE KEY-----".repeat(5000))).toBe(REDACTED);
+    // A long line of nothing in particular is left alone.
+    const ordinary = "a".repeat(200_000);
+    expect(redactText(ordinary)).toBe(ordinary);
+  });
+
   it("keeps the name of a secret and drops its value", () => {
     expect(redactText("GITHUB_TOKEN=abc123def456 and api_key: 'shhh'")).toBe(
       `GITHUB_TOKEN=${REDACTED} and api_key: ${REDACTED}`,

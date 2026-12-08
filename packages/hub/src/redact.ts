@@ -28,8 +28,39 @@ const SHAPES: readonly RegExp[] = [
   /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
   /\bAIza[0-9A-Za-z_-]{35}\b/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
 ];
+
+const PEM_BEGIN = "-----BEGIN ";
+const PEM_MARK = "-----";
+
+/**
+ * Private key blocks, redacted by scanning rather than by one regex: a lazy `[\s\S]*?` between two
+ * repetitive patterns is quadratic on a hostile string, and tool output is hostile input. This
+ * walks each `-----BEGIN …-----` header once, so the cost is linear in the text.
+ */
+function redactPrivateKeys(text: string): string {
+  let out = "";
+  let rest = text;
+  for (;;) {
+    const begin = rest.indexOf(PEM_BEGIN);
+    if (begin < 0) return out + rest;
+    const headerEnd = rest.indexOf(PEM_MARK, begin + PEM_BEGIN.length);
+    // An unterminated header is not a key block; leave it and keep looking past it.
+    if (headerEnd < 0) return out + rest;
+    const header = rest.slice(begin + PEM_BEGIN.length, headerEnd);
+    const marker = `${PEM_MARK}END ${header}${PEM_MARK}`;
+    if (!header.includes("PRIVATE KEY")) {
+      out += rest.slice(0, headerEnd + PEM_MARK.length);
+      rest = rest.slice(headerEnd + PEM_MARK.length);
+      continue;
+    }
+    const end = rest.indexOf(marker, headerEnd + PEM_MARK.length);
+    out += rest.slice(0, begin) + REDACTED;
+    // A truncated block is still a key: everything after it goes rather than leaking the tail.
+    if (end < 0) return out;
+    rest = rest.slice(end + marker.length);
+  }
+}
 
 /**
  * A name that says it holds a secret, assigned something: `API_TOKEN=…`, `"client_secret": "…"`,
@@ -46,7 +77,7 @@ const MAX_DEPTH = 32;
  * tokens — and are matched before the shapes, so a short custom token is not left behind.
  */
 export function redactText(text: string, secrets: readonly string[] = []): string {
-  let out = text;
+  let out = redactPrivateKeys(text);
   for (const secret of secrets) {
     // A one-character "secret" would shred the text; credentials are never that short.
     if (secret.length < 8) continue;
