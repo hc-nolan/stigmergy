@@ -77,7 +77,9 @@ pnpm guards         # the denylist over tracked files
 pnpm format         # Biome --write, before `pnpm check`
 ```
 
-- Node 24 is the floor (`.nvmrc`); CI also runs 26. pnpm's version comes from `packageManager`.
+- Node 26 is the floor (`.nvmrc` and `engines`), and CI runs it: it is the only supported line until
+  another LTS lands, and every line in the matrix has to pass. pnpm's version comes from
+  `packageManager`.
 - **Biome formats Markdown too, including code fences.** Run `pnpm format` before `pnpm check`, or the
   lint step will fail on a file you only edited by hand.
 - Lint fails on warnings. That is deliberate; fix it rather than narrowing the check.

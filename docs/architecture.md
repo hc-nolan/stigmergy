@@ -77,7 +77,7 @@ hostd is bundled to one `.mjs` file, and that file's content hash **is** its ver
    reaches a relay only through hostd's `relay.*` operations, so there is one versioned protocol:
    hostd's.
 
-Requirements on a host: ssh, Node 24, and whatever harnesses it should run (recipes can install
+Requirements on a host: ssh, Node 26, and whatever harnesses it should run (recipes can install
 them).
 
 ## Transport and identity

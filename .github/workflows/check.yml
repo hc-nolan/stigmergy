@@ -26,9 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor from .nvmrc, and the LTS line above it (ADR 0006). Both have to pass: the floor
-        # is what a host runs, and the newest line is where the code is going.
-        node: [24, 26]
+        # The floor from .nvmrc, which is the only supported line (ADR 0015). Another LTS line joins
+        # this list when it arrives, and every line in it has to pass.
+        node: [26]
     steps:
       - uses: actions/checkout@v7
         with:

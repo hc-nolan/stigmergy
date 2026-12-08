@@ -1,6 +1,6 @@
 # 0007. TypeScript pinned to 6.0
 
-Status: accepted · 2026-12-07
+Status: accepted · 2026-12-07 · superseded by [0016](0016-typescript-7.md)
 
 ## Context
 
