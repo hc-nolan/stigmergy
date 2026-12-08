@@ -24,6 +24,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0017](0017-delta-retention.md)    | A finished turn's deltas are deleted when its message is coalesced |
 | [0018](0018-sqlite-binding.md)     | The hub's event log uses `node:sqlite`                             |
 | [0019](0019-hostd-local-run.md)    | On the operator's machine, hostd is the hub's detached child       |
+| [0020](0020-relay.md)              | The relay: one detached process per session, in hostd's bundle     |
 
 New records copy this shape:
 
