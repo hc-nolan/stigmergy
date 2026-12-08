@@ -1,7 +1,7 @@
 name: opencode-review
 
 # An automated review of every PR, by an OpenCode agent that can only read the checkout.
-# The result is one comment on the PR, updated in place on each push.
+# Each run posts its review as a new comment on the PR.
 
 on:
   pull_request:
@@ -45,9 +45,10 @@ jobs:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
-      # Read, glob and grep only: no shell, no edits, no .env files. Then check the rules really
-      # are the agent's: with none loaded the default agent may do anything, and it waits forever
-      # on any `ask`, since no one is there to answer.
+      # Read, glob and grep only: no shell, no edits, no .env files. Then check the agent's
+      # effective rules: a deny-all, and after it nothing but denies and allows for read, glob and
+      # grep. With no rules loaded the default agent may do anything, and an `ask` would wait
+      # forever, since no one is there to answer.
       - name: Lock the agent to read-only
         run: |
           install -D -m 0644 .github/opencode/opencode.json "$HOME/.config/opencode/opencode.json"
@@ -56,7 +57,10 @@ jobs:
           jq -e '
             .[] | select(.id == "build") | .permissions
             | (map(.action == "*" and .resource == "*" and .effect == "deny") | index(true)) as $deny
-            | $deny != null and (.[$deny:] | all(.effect != "ask"))
+            | $deny != null
+              and (.[$deny + 1:] | all(
+                .effect == "deny" or (.effect == "allow" and (.action | IN("read", "glob", "grep")))
+              ))
           ' "$RUNNER_TEMP/agents.json" > /dev/null \
             || { echo "::error::The read-only rules did not load."; exit 1; }
 
@@ -81,9 +85,18 @@ jobs:
             exit 1
           fi
           timeout 1500 opencode run --standalone --archived --title "PR #$PR review" \
-            --model "$MODEL" --file "$RUNNER_TEMP/pr.diff" \
-            "$(cat .github/opencode/review-prompt.md)" > "$RUNNER_TEMP/review.md"
-          test -s "$RUNNER_TEMP/review.md"
+            --format json --model "$MODEL" --file "$RUNNER_TEMP/pr.diff" \
+            "$(cat .github/opencode/review-prompt.md)" > "$RUNNER_TEMP/events.jsonl"
+          # Post only the final answer: the text of the agent's last message, not its narration
+          # of the steps before it.
+          jq -rs '
+            [.[] | select(.type == "text")] | (last.part.messageID) as $last
+            | map(select(.part.messageID == $last) | .part.text) | join("")
+          ' "$RUNNER_TEMP/events.jsonl" > "$RUNNER_TEMP/review.md"
+          if [ -z "$(tr -d '[:space:]' < "$RUNNER_TEMP/review.md")" ]; then
+            echo "::error::The review came back empty."
+            exit 1
+          fi
 
       - name: Post the review
         env:
@@ -97,5 +110,4 @@ jobs:
             printf '\n\n<sub>%s on %s. Automated, read-only; verify before acting.</sub>\n' \
               "$tick$MODEL$tick" "${SHA:0:7}"
           } > "$RUNNER_TEMP/comment.md"
-          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md" \
-            --edit-last --create-if-none
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
