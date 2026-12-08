@@ -342,6 +342,33 @@ describe("hostd", () => {
     expect((await hostd.client.call("inventory", {})).roots).toEqual([isolation.home]);
   }, 20_000);
 
+  it("keeps a relay's directory the daemon's, whatever HOME the spawn asks for", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    const elsewhere = join(isolation.dir, "elsewhere");
+    mkdir(elsewhere, { recursive: true });
+    // `env` is the agent's environment. Deriving the descriptor's path from it put the descriptor
+    // where this daemon would never look, and the session then read as a spawn timeout.
+    await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: ["pi"],
+      cwd: isolation.dir,
+      env: { HOME: elsewhere, XDG_STATE_HOME: join(elsewhere, "state") },
+    });
+    const listed = await hostd.client.call("relay.list", {});
+    expect(listed.map((relay) => relay.sessionId)).toEqual([sessionId]);
+    await hostd.client.call("relay.input", {
+      sessionId,
+      frame: '{"id":"1","type":"prompt","message":"hi"}',
+    });
+    const read = await collect<RawChunk, { next: number }>(
+      hostd.client.request("relay.read", { sessionId, after: 0 }),
+    );
+    expect(read.items.length).toBeGreaterThan(0);
+    expect(await hostd.client.call("relay.stop", { sessionId })).toEqual({ stopped: true });
+  }, 20_000);
+
   it("refuses an answer too large for one message, and keeps the connection", async () => {
     isolation = useIsolation();
     const hostd = await start();
