@@ -1,25 +1,35 @@
 name: opencode-review
 
-# An automated review of every PR, by an OpenCode agent that can only read the checkout.
-# Each run posts its review as a new comment on the PR.
+# A review of a PR by an OpenCode agent that can only read the checkout, posted as a new comment.
+# It runs by itself once, when the PR is opened. After that, ask for one by hand:
+#   gh workflow run opencode-review -f pr=<number>
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the PR to review
+        required: true
+        type: number
 
 concurrency:
-  group: opencode-review-${{ github.event.pull_request.number }}
+  group: opencode-review-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 permissions: {}
 
 jobs:
   review:
-    # PRs from forks and Dependabot get no repository secrets, so they're skipped, as are drafts.
+    # PRs from forks and Dependabot get no repository secrets, so they're skipped, as are drafts
+    # when they open. A run by hand reviews a draft too, but never a fork (checked below).
     if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'
+      github.event_name == 'workflow_dispatch' || (
+        !github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -27,15 +37,31 @@ jobs:
       pull-requests: write
       issues: write
     env:
-      PR: ${{ github.event.pull_request.number }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
       # provider/model#variant. hy4-flash offers only the `none` and `high` reasoning variants.
       MODEL: opencode-go/hy4-flash#high
       OPENCODE_VERSION: 2.4.5
       # Keep the diff well inside the model's context; a larger one is cut and the review says so.
       MAX_DIFF_BYTES: 400000
     steps:
+      # A run by hand names its PR, so check it as the pull_request trigger would: open, and from
+      # this repository, since the checkout below runs with the model key in reach.
+      - name: Resolve the PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json state,isCrossRepository,headRefOid \
+            > "$RUNNER_TEMP/pr.json"
+          jq -e '.state == "OPEN" and .isCrossRepository == false' "$RUNNER_TEMP/pr.json" \
+            > /dev/null \
+            || { echo "::error::PR #$PR is not an open PR from this repository."; exit 1; }
+          echo "sha=$(jq -r .headRefOid "$RUNNER_TEMP/pr.json")" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
+          # The PR merged into its base, which is what the pull_request trigger checks out.
+          ref: refs/pull/${{ env.PR }}/merge
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -101,7 +127,7 @@ jobs:
       - name: Post the review
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          SHA: ${{ steps.pr.outputs.sha }}
         run: |
           {
             printf '### OpenCode review\n\n'
