@@ -35,9 +35,17 @@ const text = (body) => ({
   "content-length": body.length,
 });
 
-function sendFile(request, response, file, status = 200) {
-  const { size } = statSync(file);
-  response.writeHead(status, {
+function sendFile(request, response, file) {
+  let size;
+  try {
+    size = statSync(file).size;
+  } catch {
+    // Gone since the lookup: it is not here, which is a 404 rather than the end of the process.
+    response.writeHead(404, text("not found\n"));
+    response.end("not found\n");
+    return;
+  }
+  response.writeHead(200, {
     "content-type": TYPES[extname(file)] ?? "application/octet-stream",
     "content-length": size,
     // Nothing here is cached: it is a stub, and a stale page hides a broken build.
