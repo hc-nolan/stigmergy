@@ -90,11 +90,20 @@ jobs:
           ' "$RUNNER_TEMP/agents.json" > /dev/null \
             || { echo "::error::The read-only rules did not load."; exit 1; }
 
+      # The checkout and the diff are what the agent reads, and both are taken from the PR as it
+      # is now. If it moved since it was resolved, the review would name a commit it didn't read:
+      # stop, and leave it to the next run.
       - name: Fetch the diff
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
         run: |
           gh pr diff "$PR" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/full.diff"
+          now=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          if [ "$now" != "$SHA" ]; then
+            echo "::error::PR #$PR moved from ${SHA:0:7} to ${now:0:7} during the run; run it again."
+            exit 1
+          fi
           size=$(wc -c < "$RUNNER_TEMP/full.diff")
           head -c "$MAX_DIFF_BYTES" "$RUNNER_TEMP/full.diff" > "$RUNNER_TEMP/pr.diff"
           if [ "$size" -gt "$MAX_DIFF_BYTES" ]; then
