@@ -196,7 +196,21 @@ export async function runExec(
   }
 
   const [file, ...args] = argv as [string, ...string[]];
-  const child = spawn(file, args, { cwd, env: { ...base.env, ...env }, stdio: "pipe" });
+  // Its own group, so a shell that started something does not outlive the run and hold its pipes
+  // open: killing only `sh` leaves `yes` writing into a pipe nobody will ever close.
+  const child = spawn(file, args, {
+    cwd,
+    env: { ...base.env, ...env },
+    stdio: "pipe",
+    detached: true,
+  });
+  const killGroup = (): void => {
+    try {
+      process.kill(-(child.pid ?? 0), "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  };
   try {
     await new Promise<void>((resolve, reject) => {
       child.once("spawn", resolve);
@@ -229,7 +243,7 @@ export async function runExec(
     // Over the cap: the run is no longer ours to finish, and saying so beats pretending.
     if (streamed >= MAX_EXEC_OUTPUT_BYTES) {
       truncated = true;
-      child.kill("SIGKILL");
+      killGroup();
     }
   };
   child.stdout.on("data", forward("stdout"));
@@ -238,10 +252,10 @@ export async function runExec(
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill("SIGKILL");
+    killGroup();
   }, timeoutMs);
   const onAbort = (): void => {
-    child.kill("SIGKILL");
+    killGroup();
   };
   // A cancel can arrive while the child was still starting: the signal is aborted already then,
   // and a listener added now would never fire.

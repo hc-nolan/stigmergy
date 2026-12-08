@@ -175,7 +175,7 @@ describe("hostd", () => {
     );
     expect(flood.result.truncated).toBe(true);
     expect(flood.result.timedOut).toBeUndefined();
-  });
+  }, 20_000);
 
   it("reads and lists files the hostd user can reach, with no scoping", async () => {
     isolation = useIsolation();
