@@ -1,0 +1,25 @@
+version: 2
+
+# One PR per ecosystem per week. A PR per dependency would be more review than the dependencies are
+# worth in a repository this size, and the small bumps are the ones that arrive weekly.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Minor and patch together; a major stays on its own, because a major in this stack is a
+      # change to read rather than to merge.
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
