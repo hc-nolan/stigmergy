@@ -29,7 +29,6 @@ import {
   isBoolean,
   isEnv,
   isOffset,
-  isString,
   type OpContext,
   optional,
   Roots,

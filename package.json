@@ -8,14 +8,19 @@
     "node": ">=24"
   },
   "scripts": {
+    "build:web": "pnpm --filter @stigmergy-dev/web build",
     "typecheck": "pnpm -r --no-bail typecheck",
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "test:e2e": "playwright test",
+    "typecheck:e2e": "tsc --noEmit -p tsconfig.e2e.json",
+    "guards": "node scripts/denylist.mjs",
+    "check": "pnpm typecheck && pnpm typecheck:e2e && pnpm lint && pnpm test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@playwright/test": "1.65.2",
     "@types/node": "^24.19.4",
     "typescript": "6.0.3",
     "vitest": "5.1.2"
