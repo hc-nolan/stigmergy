@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@11.0.9",
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "build:web": "pnpm --filter @stigmergy-dev/web build",
@@ -21,8 +21,8 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.65.2",
-    "@types/node": "^24.19.4",
-    "typescript": "6.0.3",
+    "@types/node": "^26.6.11",
+    "typescript": "7.0.2",
     "vitest": "5.1.2"
   }
 }
