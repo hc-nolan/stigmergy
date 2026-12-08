@@ -21,6 +21,7 @@
 
 import { writeFileSync } from "node:fs";
 import { runFake } from "../fake-process.ts";
+import { exitAfterFlush } from "../script.ts";
 import { FAKE_CLAUDE_ENV, FAKE_CLAUDE_SESSION } from "./env.ts";
 
 type Json = Record<string, unknown>;
@@ -246,9 +247,10 @@ function end(): void {
 }
 
 // The relay closes stdin, or signals, only when it is stopping the session.
+// Exit only once the settling frames are written: stdout to a pipe can be asynchronous.
 process.on("SIGTERM", () => {
   end();
-  process.exit(0);
+  void exitAfterFlush(0);
 });
 
 runFake({ scriptEnv: FAKE_CLAUDE_ENV.script, handle, onEnd: end });
