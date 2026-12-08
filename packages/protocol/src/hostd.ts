@@ -133,6 +133,8 @@ export interface ExecExit {
   signal: string | null;
   /** The run hit `timeoutMs` and was killed. */
   timedOut?: boolean;
+  /** The run wrote more than hostd streams; the rest was dropped and the process killed. */
+  truncated?: true;
 }
 
 /** A probe: a command whose first line of stdout is a version. `null` in the answer: not found. */
@@ -148,7 +150,10 @@ export interface Inventory {
   harnesses: Record<string, string | null>;
   /** Version per tool probe the hub sent, plus `node`, which hostd always reports. */
   tools: Record<string, string | null>;
-  /** The directories `fs.*` may touch. */
+  /**
+   * Where recipes are expected to work and the UI offers by default. Advisory: `fs.*` and `exec`
+   * are not scoped to these, because a host with `exec` is a shell by design (ADR 0021).
+   */
   roots: string[];
 }
 
@@ -171,6 +176,11 @@ export interface HostdOps {
     params: { sessionId: SessionId; frame: string; encoding?: "base64"; more?: true };
     result: { offset: number };
   };
+  /**
+   * Serve a session's raw records from `after`, following new ones while `follow`. It serves a
+   * finished session's log as well as a live one, so a session that ended while the hub was away
+   * can still be translated from where it stopped; `follow` on a finished log ends at its end.
+   */
   "relay.read": {
     params: { sessionId: SessionId; after: number; follow?: boolean };
     stream: RawChunk;
@@ -256,10 +266,10 @@ export type HostdStreamItem<Op extends HostdOp> = HostdOps[Op] extends { stream:
 
 export type HostdErrorCode =
   | "unsupported-version"
+  | "unauthorized"
   | "unknown-op"
   | "bad-params"
   | "not-found"
-  | "outside-roots"
   | "too-large"
   | "hash-mismatch"
   | "failed";
@@ -269,10 +279,15 @@ export interface HostdError {
   message: string;
 }
 
-/** The hub's first message on a connection: every protocol version it speaks. */
+/**
+ * The hub's first message on a connection: every protocol version it speaks, and the token it was
+ * given. hostd is a shell with a socket, so the token is the whole of the access control (ADR 0021);
+ * a missing or wrong one is `refused` with `unauthorized`.
+ */
 export interface Hello {
   type: "hello";
   versions: number[];
+  token?: string;
 }
 
 /** hostd's answer: the version it picked, or an error if it shares none with the hub. */

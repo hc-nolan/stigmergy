@@ -1,10 +1,10 @@
-// The fake hostd's operations other than `relay.*`: fs scoped to roots, exec, inventory and
+// The fake hostd's operations other than `relay.*`: fs, exec, inventory and
 // companion install. Each runs for real against the machine the test runs on.
 
 import { execFile, spawn } from "node:child_process";
 import { watch } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isBase64, toParts } from "@stigmergy-dev/hostd";
 import {
   type ContentHash,
@@ -69,7 +69,12 @@ export const isEnv = (value: unknown): value is Record<string, string> =>
 
 // fs ----------------------------------------------------------------------------------------
 
-/** The directories `fs.*` may touch, resolved through symlinks. */
+/**
+ * The roots hostd advertises, and the one check a path gets: it must be absolute, and it is
+ * resolved through symlinks so the answer names the file that is actually read. There is no
+ * scoping, deliberately: a host with `exec` is a shell, so a prefix check protects nothing (ADR
+ * 0021). `roots` is advisory, for recipes and the UI.
+ */
 export class Roots {
   readonly list: string[];
 
@@ -77,33 +82,13 @@ export class Roots {
     this.list = roots.map((root) => resolve(root));
   }
 
-  #inside(path: string, roots: string[]): boolean {
-    return roots.some(
-      (root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep),
-    );
-  }
-
-  /**
-   * The real path of `path` if it is inside a root. Outside comes before missing, so the answer
-   * never says whether something outside the roots exists. A symlink out of a root is outside.
-   */
   async check(path: unknown): Promise<string> {
     if (typeof path !== "string" || !isAbsolute(path)) throw badParams("path must be absolute");
-    const lexical = resolve(path);
-    if (!this.#inside(lexical, this.list)) {
-      throw new HostdFailure("outside-roots", `${path} is outside the roots`);
-    }
-    let real: string;
     try {
-      real = await realpath(lexical);
+      return await realpath(resolve(path));
     } catch (error) {
       throw fromSystemError(error, path);
     }
-    const realRoots = await Promise.all(this.list.map((root) => realpath(root).catch(() => root)));
-    if (!this.#inside(real, realRoots)) {
-      throw new HostdFailure("outside-roots", `${path} resolves outside the roots`);
-    }
-    return real;
   }
 }
 

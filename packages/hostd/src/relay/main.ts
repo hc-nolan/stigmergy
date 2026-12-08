@@ -48,22 +48,17 @@ export async function runRelay(options: RelayMainOptions): Promise<number | null
   const reapMs = options.reapMs ?? envMs(env, "STIGMERGY_RELAY_REAP_MS", DEFAULT_REAP_MS);
 
   const raw = RawLog.create(paths.rawLog);
-  let agent: AgentRelay;
-  try {
-    agent = await AgentRelay.spawn({
-      sessionId: options.sessionId,
-      argv: options.argv,
-      cwd: options.cwd ?? process.cwd(),
-      log: raw,
-      protocolVersion,
-      hostdHash: options.hostdHash,
-      ...(options.stopGraceMs === undefined ? {} : { stopGraceMs: options.stopGraceMs }),
-    });
-  } catch (error) {
-    // AgentRelay.spawn closes the log it was given; closing it again here would replace the real
-    // reason for the failure with EBADF.
-    throw error;
-  }
+  // AgentRelay.spawn closes the log it was given if the agent cannot start; closing it again here
+  // would replace the real reason with EBADF.
+  const agent: AgentRelay = await AgentRelay.spawn({
+    sessionId: options.sessionId,
+    argv: options.argv,
+    cwd: options.cwd ?? process.cwd(),
+    log: raw,
+    protocolVersion,
+    hostdHash: options.hostdHash,
+    ...(options.stopGraceMs === undefined ? {} : { stopGraceMs: options.stopGraceMs }),
+  });
   log(`agent started (pid ${agent.info().agentPid ?? "?"}) in ${options.cwd ?? process.cwd()}`);
 
   // A relay nobody ever attached to has no turn to protect: it is the leftovers of a hostd that

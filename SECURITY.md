@@ -17,8 +17,8 @@ reproduction you have. Please don't test against a hub that isn't yours.
 ## What is in scope
 
 - The hub, hostd, the relay, and the packages published from this repository.
-- Anything that turns unauthenticated network access into a shell, a read outside the configured roots,
-  or a session token into the console's authority.
+- Anything that turns unauthenticated network access into a shell, or a session token into the
+  console's authority.
 - A redaction miss: tool output is redacted before it is written to the event log, and a secret that
   survives that is a bug here.
 

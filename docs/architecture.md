@@ -54,9 +54,11 @@ harness, forge, tracker or recipe wants a new host operation, the design is wron
 - `relay.spawn {sessionId, argv, env, cwd}` · `relay.list` · `relay.stop {id}` · `relay.input {id, frame}`
 - `relay.read {id, after: offset} → stream of raw records + offsets`, following live once caught up.
   A record is one line of the raw log (§6): a frame in either direction, or the agent's exit.
-- `fs.read`, `fs.list`, `fs.watch` (scoped to configured roots)
+- `fs.read`, `fs.list`, `fs.watch` (any absolute path; a host with `exec` is a shell, so
+  scoping would be theatre — ADR 0021)
 - `exec {argv, cwd, env} → streamed stdout/stderr + exit code`, used by recipes and harness probes
-- `inventory → {os, arch, harnesses, tools: {node, python, git…}, roots}`. hostd knows no harness by
+- `inventory → {os, arch, harnesses, tools: {node, python, git…}, roots}` (roots advisory).
+  hostd knows no harness by
   name: the hub sends the probes it wants run (each harness's `detect` says what to probe), so
   `harnesses` is an open map rather than a list compiled into hostd.
 - `companion.install {name, hash, bundle}` — store a harness companion bundle keyed by its hash
