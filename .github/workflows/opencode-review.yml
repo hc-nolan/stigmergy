@@ -1,0 +1,113 @@
+name: opencode-review
+
+# An automated review of every PR, by an OpenCode agent that can only read the checkout.
+# Each run posts its review as a new comment on the PR.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: opencode-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  review:
+    # PRs from forks and Dependabot get no repository secrets, so they're skipped, as are drafts.
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      # provider/model#variant. hy4-flash offers only the `none` and `high` reasoning variants.
+      MODEL: opencode-go/hy4-flash#high
+      OPENCODE_VERSION: 2.4.5
+      # Keep the diff well inside the model's context; a larger one is cut and the review says so.
+      MAX_DIFF_BYTES: 400000
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install OpenCode
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      # Read, glob and grep only: no shell, no edits, no .env files. Then check the agent's
+      # effective rules: a deny-all, and after it nothing but denies and allows for read, glob and
+      # grep. With no rules loaded the default agent may do anything, and an `ask` would wait
+      # forever, since no one is there to answer.
+      - name: Lock the agent to read-only
+        run: |
+          install -D -m 0644 .github/opencode/opencode.json "$HOME/.config/opencode/opencode.json"
+          opencode debug agents --standalone > "$RUNNER_TEMP/agents.json"
+          jq -c '.[] | select(.id == "build") | .permissions[]' "$RUNNER_TEMP/agents.json"
+          jq -e '
+            .[] | select(.id == "build") | .permissions
+            | (map(.action == "*" and .resource == "*" and .effect == "deny") | index(true)) as $deny
+            | $deny != null
+              and (.[$deny + 1:] | all(
+                .effect == "deny" or (.effect == "allow" and (.action | IN("read", "glob", "grep")))
+              ))
+          ' "$RUNNER_TEMP/agents.json" > /dev/null \
+            || { echo "::error::The read-only rules did not load."; exit 1; }
+
+      - name: Fetch the diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr diff "$PR" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/full.diff"
+          size=$(wc -c < "$RUNNER_TEMP/full.diff")
+          head -c "$MAX_DIFF_BYTES" "$RUNNER_TEMP/full.diff" > "$RUNNER_TEMP/pr.diff"
+          if [ "$size" -gt "$MAX_DIFF_BYTES" ]; then
+            printf '\n[diff cut at %s of %s bytes]\n' "$MAX_DIFF_BYTES" "$size" >> "$RUNNER_TEMP/pr.diff"
+          fi
+
+      # The agent's environment holds the model key and nothing else: no GitHub token.
+      - name: Review
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [ -z "$OPENCODE_API_KEY" ]; then
+            echo "::error::The OPENCODE_API_KEY repository secret is not set."
+            exit 1
+          fi
+          timeout 1500 opencode run --standalone --archived --title "PR #$PR review" \
+            --format json --model "$MODEL" --file "$RUNNER_TEMP/pr.diff" \
+            "$(cat .github/opencode/review-prompt.md)" > "$RUNNER_TEMP/events.jsonl"
+          # Post only the final answer: the text of the agent's last message, not its narration
+          # of the steps before it.
+          jq -rs '
+            [.[] | select(.type == "text")] | (last.part.messageID) as $last
+            | map(select(.part.messageID == $last) | .part.text) | join("")
+          ' "$RUNNER_TEMP/events.jsonl" > "$RUNNER_TEMP/review.md"
+          if [ -z "$(tr -d '[:space:]' < "$RUNNER_TEMP/review.md")" ]; then
+            echo "::error::The review came back empty."
+            exit 1
+          fi
+
+      - name: Post the review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            printf '### OpenCode review\n\n'
+            cat "$RUNNER_TEMP/review.md"
+            tick='`'
+            printf '\n\n<sub>%s on %s. Automated, read-only; verify before acting.</sub>\n' \
+              "$tick$MODEL$tick" "${SHA:0:7}"
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

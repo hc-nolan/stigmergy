@@ -1,0 +1,128 @@
+import type { SessionStatus } from "./session.ts";
+import type {
+  DeskPromptKind,
+  LimitWindow,
+  PermissionKind,
+  PermissionOption,
+  QuestionData,
+  SubagentInfo,
+  TodoItem,
+} from "./shapes.ts";
+
+/**
+ * One event of a session's transcript: what a harness translator emits, and what the hub's event
+ * log stores. A new kind means every translator and the client learn it.
+ *
+ * Live state the hub rewrites wholesale (the session row, the queue) and device notifications are
+ * not events. They travel as their own frames (`HubFrame`) and are never stored, so a reader of the
+ * log can never replay a stale one.
+ */
+export type SessionEvent =
+  /** `since` (epoch ms) rides on `running`: when the turn began, not when a client saw it. */
+  | { type: "status"; status: SessionStatus; detail?: string; since?: number }
+  | {
+      type: "message";
+      id: string;
+      role: "user" | "assistant";
+      text: string;
+      thinking?: string;
+      thinkingMs?: number;
+    }
+  /** `messageId` is the `id` of the `message` this streams into. */
+  | { type: "delta"; messageId: string; text: string }
+  | { type: "thinking"; messageId: string; text: string }
+  /**
+   * A tool call arrives at least twice under one `id`: announced with `args`, then settled with
+   * a `status` and `result` and no `args`. A reader keeps the args it already has.
+   */
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      args?: unknown;
+      status: "running" | "ok" | "error";
+      result?: string;
+      durationMs?: number;
+      /** Set for a subagent call: what each child agent is doing. */
+      subagents?: SubagentInfo[];
+      /** Set for a to-do call: the agent's list as it stands now. */
+      todos?: TodoItem[];
+    }
+  | {
+      type: "permission";
+      id: string;
+      kind: PermissionKind;
+      title: string;
+      message?: string;
+      options?: PermissionOption[];
+      placeholder?: string;
+      prefill?: string;
+      /** How long the agent waits for an answer before it gives up. */
+      timeoutMs?: number;
+    }
+  | { type: "permission-resolved"; id: string; decision: string }
+  /** The agent is waiting for the operator to answer these questions. */
+  | { type: "question"; id: string; questions: QuestionData[] }
+  | { type: "question-closed"; id: string }
+  /** The verdict on an `answer` command; a refusal leaves the card up. */
+  | { type: "question-result"; id: string; ok: boolean; reason?: string }
+  /**
+   * The agent is blocked on a dialog only the host's own screen can answer. Reported, not
+   * answerable: the card says so instead of showing a turn that simply stops.
+   */
+  | { type: "desk-prompt"; id: string; kind: DeskPromptKind; title?: string }
+  | { type: "desk-prompt-closed"; id: string }
+  | { type: "raw"; stream: "stdout" | "stderr"; text: string }
+  | { type: "usage"; input?: number; output?: number; costUsd?: number }
+  /** Tokens in the model's context window right now, out of `window`. */
+  | { type: "context"; used: number; window: number }
+  /**
+   * A metered plan's usage windows. They belong to the account, so a client keeps the newest
+   * report (`at`, epoch ms) per `provider`, whichever session it came from. Empty `windows`:
+   * this session no longer runs on a metered plan.
+   */
+  | { type: "limits"; provider: string; at: number; windows: LimitWindow[] }
+  | {
+      type: "notice";
+      level: "info" | "warning" | "error";
+      message: string;
+      /**
+       * A notice that may be sent again. Each send is its own stored event, so the log stays
+       * append-only and a reindex reproduces every copy. A reader shows only the copy with the
+       * highest `seq` per id, so a live stream, a page and a replay all converge on one line.
+       */
+      id?: string;
+    };
+
+export type SessionEventType = SessionEvent["type"];
+
+/** Every event kind, for storage and runtime checks. Tests keep it equal to the union. */
+export const SESSION_EVENT_TYPES = [
+  "status",
+  "message",
+  "delta",
+  "thinking",
+  "tool",
+  "permission",
+  "permission-resolved",
+  "question",
+  "question-closed",
+  "question-result",
+  "desk-prompt",
+  "desk-prompt-closed",
+  "raw",
+  "usage",
+  "context",
+  "limits",
+  "notice",
+] as const satisfies readonly SessionEventType[];
+
+export function isSessionEventType(value: unknown): value is SessionEventType {
+  return typeof value === "string" && (SESSION_EVENT_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * An event as the log holds it. `seq` is minted by the hub, starts at 1 and rises by one per event
+ * of the session, with no gaps; it is the only cursor a reader uses. `ts` is epoch ms.
+ */
+export type StoredEvent = SessionEvent & { seq: number; ts: number };
