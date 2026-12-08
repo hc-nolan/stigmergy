@@ -1,7 +1,9 @@
-// A connection between a hub and the fake hostd with no transport under it. Every message
-// crosses as JSON text, as it would over any real transport, and is checked against
-// MAX_FRAME_BYTES on the way. A transport chosen later wraps this: it moves the same text.
+// What the hub and hostd move between them: JSON text, one message per line, checked against
+// MAX_FRAME_BYTES by its sender. It is deliberately transport-free — the real hop is a loopback
+// socket (ADR 0021) and a test's fake host is an in-memory pair — so both sides' behaviour is the
+// same code either way.
 
+import type { Socket } from "node:net";
 import {
   type Hello,
   type HelloReply,
@@ -83,36 +85,42 @@ export interface HostdSide {
   closed(): void;
 }
 
-/**
- * A connected pair. `hostd` is built with a `send` that delivers to the hub; the hub's sends go
- * to `hostd.receive`. Delivery is asynchronous both ways, as it is on a real wire.
- */
-export function connectPair(
-  hostd: (send: (message: unknown) => void, close: () => void) => HostdSide,
-): HubConnection {
+/** One end of a socket as a connection: newline-delimited JSON, bounded on the way out. */
+export function wireConnection(socket: Socket): HubConnection {
   const inbox = new Queue<HelloReply | HostdToHub>();
   let closed = false;
+  let pending = Buffer.alloc(0);
   const close = (): void => {
     if (closed) return;
     closed = true;
     inbox.end();
-    setImmediate(() => side.closed());
+    socket.destroy();
   };
-  const side = hostd((message) => {
+  socket.on("data", (chunk: Buffer) => {
     if (closed) return;
-    // A fake that breaks the limit is a bug in the fake: fail the test loudly, not quietly.
-    const text = encodeMessage(message);
-    setImmediate(() => {
-      if (!closed) inbox.push(JSON.parse(text) as HelloReply | HostdToHub);
-    });
-  }, close);
+    pending = Buffer.concat([pending, chunk]);
+    // A peer that never sends a newline must not grow this without bound.
+    if (pending.length > MAX_FRAME_BYTES) {
+      close();
+      return;
+    }
+    for (let newline = pending.indexOf(0x0a); newline >= 0; newline = pending.indexOf(0x0a)) {
+      const line = pending.subarray(0, newline).toString("utf8");
+      pending = pending.subarray(newline + 1);
+      try {
+        inbox.push(JSON.parse(line) as HelloReply | HostdToHub);
+      } catch {
+        close();
+        return;
+      }
+    }
+  });
+  socket.on("close", close);
+  socket.on("error", close);
   return {
     send(message) {
       if (closed) throw new Error("connection closed");
-      const text = encodeMessage(message);
-      setImmediate(() => {
-        if (!closed) side.receive(text);
-      });
+      socket.write(`${encodeMessage(message)}\n`);
     },
     messages: inbox,
     close,

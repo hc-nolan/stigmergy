@@ -17,6 +17,28 @@ export function relayDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(stateDir(env), "relay");
 }
 
+/** `$XDG_DATA_HOME/stigmergy`, or `~/.local/share/stigmergy`: artifacts rather than runtime state. */
+export function dataDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.XDG_DATA_HOME) return join(env.XDG_DATA_HOME, "stigmergy");
+  return join(env.HOME ?? ".", ".local", "share", "stigmergy");
+}
+
+/** Companion bundles, by name and content hash: immutable once written. */
+export function companionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(dataDir(env), "companions");
+}
+
+/**
+ * A running hostd's descriptor. Named by its content hash, so two versions on one machine (an
+ * upgrade in progress) do not collide, and a hub can tell them apart before dialling (ADR 0019).
+ */
+export function hostdDescriptorPath(
+  hostdHash: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return join(stateDir(env), `hostd-${hostdHash}.json`);
+}
+
 /** A name that may not be a path, whatever a descriptor claims. */
 const RELAY_NAME = /^[0-9a-f]{16,32}$/;
 

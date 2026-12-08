@@ -1,8 +1,8 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runExec } from "@stigmergy-dev/hostd";
 import { contentHash, type ExecOutput, MAX_CHUNK_BYTES } from "@stigmergy-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { runExec } from "../src/fake-host/ops.ts";
 import {
   FAKE_PI_VERSION,
   FakeHost,
@@ -59,13 +59,17 @@ describe("fs operations", () => {
     expect(rest.eof).toBe(true);
   });
 
-  it("refuse anything outside the roots before saying whether it exists", async () => {
+  it("read anywhere the hostd user can reach, because a host with exec is a shell", async () => {
     const client = await start();
-    for (const path of [iso.dir, join(iso.dir, "nope"), "/", join(iso.home, "..", "x")]) {
-      await expect(client.call("fs.list", { path })).rejects.toMatchObject({
-        code: "outside-roots",
-      });
-    }
+    // `iso.dir` is above the advertised root and is still readable: nothing is scoped (ADR 0021).
+    const outside = join(iso.dir, "outside.txt");
+    writeFileSync(outside, "visible");
+    const read = await client.call("fs.read", { path: outside });
+    expect(Buffer.from(read.data, "base64").toString()).toBe("visible");
+    expect((await client.call("fs.list", { path: iso.dir })).map((e) => e.name)).toContain(
+      "outside.txt",
+    );
+
     await expect(client.call("fs.read", { path: join(iso.home, "nope") })).rejects.toMatchObject({
       code: "not-found",
     });
@@ -74,13 +78,12 @@ describe("fs operations", () => {
     });
   });
 
-  it("refuse a symlink that leads out of the roots", async () => {
+  it("follow a symlink to what it points at", async () => {
     const client = await start();
-    writeFileSync(join(iso.dir, "secret"), "x");
-    symlinkSync(join(iso.dir, "secret"), join(iso.home, "link"));
-    await expect(client.call("fs.read", { path: join(iso.home, "link") })).rejects.toMatchObject({
-      code: "outside-roots",
-    });
+    writeFileSync(join(iso.dir, "target"), "x");
+    symlinkSync(join(iso.dir, "target"), join(iso.home, "link"));
+    const read = await client.call("fs.read", { path: join(iso.home, "link") });
+    expect(Buffer.from(read.data, "base64").toString()).toBe("x");
   });
 
   it("watch for changes until cancelled", async () => {

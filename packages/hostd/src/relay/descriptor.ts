@@ -9,8 +9,8 @@
 // socket must resolve inside the relay directory. A hostile file must not be able to point hostd
 // at an arbitrary socket.
 
-import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import {
   type ContentHash,
   isContentHash,
@@ -36,6 +36,7 @@ export interface RelayDescriptor {
 
 /** Write it atomically: a reader never sees half a descriptor. */
 export function writeDescriptor(path: string, descriptor: RelayDescriptor): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(descriptor)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(temporary, path);

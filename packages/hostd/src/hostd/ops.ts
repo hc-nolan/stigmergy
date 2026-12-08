@@ -1,11 +1,11 @@
-// The fake hostd's operations other than `relay.*`: fs scoped to roots, exec, inventory and
-// companion install. Each runs for real against the machine the test runs on.
+// hostd's operations other than `relay.*`: fs, exec, inventory and companion install. There is no
+// scoping and no sandbox (ADR 0021): a parameter is checked for shape and nothing else, because the
+// host already runs whatever an agent asks it to.
 
 import { execFile, spawn } from "node:child_process";
 import { watch } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve, sep } from "node:path";
-import { isBase64, toParts } from "@stigmergy-dev/hostd";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   type ContentHash,
   contentHash,
@@ -20,7 +20,8 @@ import {
   MAX_CHUNK_BYTES,
   type Probe,
 } from "@stigmergy-dev/protocol";
-import { badParams, fromSystemError, HostdFailure } from "./failure.ts";
+import { badParams, fromSystemError, HostdFailure } from "../failure.ts";
+import { isBase64, toParts } from "../relay/raw.ts";
 
 export interface OpContext {
   signal: AbortSignal;
@@ -69,7 +70,12 @@ export const isEnv = (value: unknown): value is Record<string, string> =>
 
 // fs ----------------------------------------------------------------------------------------
 
-/** The directories `fs.*` may touch, resolved through symlinks. */
+/**
+ * The roots hostd advertises, and the one check a path gets: it must be absolute, and it is
+ * resolved through symlinks so the answer names the file that is actually read. There is no
+ * scoping, deliberately: a host with `exec` is a shell, so a prefix check protects nothing (ADR
+ * 0021). `roots` is advisory, for recipes and the UI.
+ */
 export class Roots {
   readonly list: string[];
 
@@ -77,33 +83,13 @@ export class Roots {
     this.list = roots.map((root) => resolve(root));
   }
 
-  #inside(path: string, roots: string[]): boolean {
-    return roots.some(
-      (root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep),
-    );
-  }
-
-  /**
-   * The real path of `path` if it is inside a root. Outside comes before missing, so the answer
-   * never says whether something outside the roots exists. A symlink out of a root is outside.
-   */
   async check(path: unknown): Promise<string> {
     if (typeof path !== "string" || !isAbsolute(path)) throw badParams("path must be absolute");
-    const lexical = resolve(path);
-    if (!this.#inside(lexical, this.list)) {
-      throw new HostdFailure("outside-roots", `${path} is outside the roots`);
-    }
-    let real: string;
     try {
-      real = await realpath(lexical);
+      return await realpath(resolve(path));
     } catch (error) {
       throw fromSystemError(error, path);
     }
-    const realRoots = await Promise.all(this.list.map((root) => realpath(root).catch(() => root)));
-    if (!this.#inside(real, realRoots)) {
-      throw new HostdFailure("outside-roots", `${path} resolves outside the roots`);
-    }
-    return real;
   }
 }
 
@@ -178,10 +164,16 @@ export async function fsWatch(roots: Roots, raw: unknown, ctx: OpContext): Promi
 
 // exec --------------------------------------------------------------------------------------
 
+/** How much of a run's output hostd streams before it calls the run done and kills it. */
+export const MAX_EXEC_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+/** A run nobody asked a deadline for: long enough for a clone or a build's first minute. */
+export const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+
 export async function runExec(
   raw: unknown,
   ctx: OpContext,
-  base: { env: Record<string, string>; cwd: string },
+  base: { env: Record<string, string>; cwd: string; timeoutMs?: number },
 ): Promise<ExecExit> {
   const params = record(raw);
   const argv = optional(params, "argv", isArgv, "a list of strings");
@@ -195,13 +187,30 @@ export async function runExec(
     (value): value is "base64" => value === "base64",
     '"base64"',
   );
-  const timeoutMs = optional(params, "timeoutMs", isOffset, "a number of ms");
+  const timeoutMs =
+    optional(params, "timeoutMs", isOffset, "a number of ms") ??
+    base.timeoutMs ??
+    DEFAULT_EXEC_TIMEOUT_MS;
   if (stdin !== undefined && stdinEncoding === "base64" && !isBase64(stdin)) {
     throw badParams("stdin is not base64");
   }
 
   const [file, ...args] = argv as [string, ...string[]];
-  const child = spawn(file, args, { cwd, env: { ...base.env, ...env }, stdio: "pipe" });
+  // Its own group, so a shell that started something does not outlive the run and hold its pipes
+  // open: killing only `sh` leaves `yes` writing into a pipe nobody will ever close.
+  const child = spawn(file, args, {
+    cwd,
+    env: { ...base.env, ...env },
+    stdio: "pipe",
+    detached: true,
+  });
+  const killGroup = (): void => {
+    try {
+      process.kill(-(child.pid ?? 0), "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  };
   try {
     await new Promise<void>((resolve, reject) => {
       child.once("spawn", resolve);
@@ -216,29 +225,37 @@ export async function runExec(
       ? undefined
       : Buffer.from(stdin, stdinEncoding === "base64" ? "base64" : "utf8"),
   );
+  let streamed = 0;
+  let truncated = false;
   const forward = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
-    for (const part of toParts(chunk)) {
+    if (truncated) return;
+    const room = MAX_EXEC_OUTPUT_BYTES - streamed;
+    const part = chunk.length > room ? chunk.subarray(0, Math.max(0, room)) : chunk;
+    for (const pieces of toParts(part)) {
       const item: ExecOutput = {
         stream,
-        data: part.data,
-        ...(part.encoding ? { encoding: part.encoding } : {}),
+        data: pieces.data,
+        ...(pieces.encoding ? { encoding: pieces.encoding } : {}),
       };
       ctx.stream(item);
+    }
+    streamed += part.length;
+    // Over the cap: the run is no longer ours to finish, and saying so beats pretending.
+    if (streamed >= MAX_EXEC_OUTPUT_BYTES) {
+      truncated = true;
+      killGroup();
     }
   };
   child.stdout.on("data", forward("stdout"));
   child.stderr.on("data", forward("stderr"));
 
   let timedOut = false;
-  const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          child.kill("SIGKILL");
-        }, timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killGroup();
+  }, timeoutMs);
   const onAbort = (): void => {
-    child.kill("SIGKILL");
+    killGroup();
   };
   // A cancel can arrive while the child was still starting: the signal is aborted already then,
   // and a listener added now would never fire.
@@ -249,7 +266,12 @@ export async function runExec(
   });
   clearTimeout(timer);
   ctx.signal.removeEventListener("abort", onAbort);
-  return { code, signal, ...(timedOut ? { timedOut: true } : {}) };
+  return {
+    code,
+    signal,
+    ...(timedOut ? { timedOut: true } : {}),
+    ...(!timedOut && truncated ? { truncated: true as const } : {}),
+  };
 }
 
 // inventory ---------------------------------------------------------------------------------
