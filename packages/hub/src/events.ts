@@ -1,0 +1,305 @@
+// The hub's event log: the only transcript there is.
+//
+// Append-only, never trimmed, paged by `seq` in both directions. A finished turn's deltas are
+// coalesced into their message and deleted in the same transaction as that message (ADR 0017), so
+// `seq` has holes and is a cursor rather than a count (ADR 0022). Nothing here translates a harness:
+// the translator hands this module finished `SessionEvent`s.
+
+import {
+  type EventPage,
+  type EventsQuery,
+  messageIdOf,
+  type SessionEvent,
+  type SessionId,
+  type StoredEvent,
+  summarizeArgs,
+} from "@stigmergy-dev/protocol";
+import { boundedLimit, type Database, transaction } from "./db.ts";
+import { redactEvent } from "./redact.ts";
+import { getSession, type SessionRecord, setRawOffset } from "./sessions.ts";
+
+/** What a client gets when it asks for a page without saying how big. */
+export const DEFAULT_PAGE = 100;
+
+/** A page is one request's worth of transcript, not a scrollback dump. */
+export const MAX_PAGE = 1000;
+
+interface EventRow {
+  seq: number;
+  ts: number;
+  payload: string;
+}
+
+const EVENT_COLUMNS = "seq, ts, payload";
+
+/**
+ * The event log over a hub database. One instance per process, alongside the one connection: every
+ * method is synchronous and bounded (ADR 0018).
+ */
+export class EventLog {
+  readonly db: Database;
+  readonly now: () => number;
+  /** The hub's own credentials, which are scrubbed verbatim wherever they appear in an event. */
+  readonly secrets: readonly string[];
+
+  constructor(db: Database, now: () => number = Date.now, secrets: readonly string[] = []) {
+    this.db = db;
+    this.now = now;
+    this.secrets = secrets;
+  }
+
+  /** A session's newest `seq`, or 0 when it has no events. */
+  tail(sessionId: SessionId): number {
+    const row = this.db
+      .prepare("select coalesce(max(seq), 0) as tail from event where session_id = ?")
+      .get(sessionId) as { tail: number } | undefined;
+    return row?.tail ?? 0;
+  }
+
+  /**
+   * Store one event and return it as the log holds it: a new `seq` for this session, and `ts`
+   * stamped now unless the caller has the real time (a user message the relay logged earlier).
+   *
+   * Throws when the session does not exist, rather than writing an orphan.
+   */
+  append(sessionId: SessionId, event: SessionEvent, ts: number = this.now()): StoredEvent {
+    return this.commit(sessionId, [{ event, ts }])[0] as StoredEvent;
+  }
+
+  /**
+   * One translated batch, atomically: the events a run of raw frames produced, the raw offset they
+   * reach, and — when a turn ends in this batch — the message that closes it.
+   *
+   * The offset moves in the same transaction as the events, so a crash cannot leave the hub having
+   * stored events it will translate again from an offset that did not move (or the reverse).
+   */
+  commit(
+    sessionId: SessionId,
+    entries: readonly EventEntry[],
+    options: CommitOptions = {},
+  ): StoredEvent[] {
+    return transaction(this.db, () => {
+      const session = this.session(sessionId);
+      // Events are appended in raw order or not at all. A batch that does not advance the offset is
+      // a stale or repeated read, and appending it would make `seq` order differ from the log, so a
+      // reindex could not reproduce the same numbers (ADR 0022).
+      if (options.rawOffset !== undefined && options.rawOffset <= session.rawOffset) {
+        throw new Error(
+          `raw offset must move forward: ${options.rawOffset} <= ${session.rawOffset}`,
+        );
+      }
+      // One read of the tail for the whole batch: the write lock is held, so nothing else moves it.
+      let seq = this.tail(sessionId);
+      let stored = entries.map((entry) => {
+        seq += 1;
+        return this.insert(sessionId, entry.event, entry.ts ?? this.now(), seq);
+      });
+      if (options.coalesce !== undefined) {
+        this.deleteDeltas(sessionId, options.coalesce);
+        // A batch can stream the deltas it now closes. They are gone, so they are not reported as
+        // stored: no follower will ever find those `seq`s in the log.
+        stored = stored.filter(
+          (event) =>
+            (event.type !== "delta" && event.type !== "thinking") ||
+            event.messageId !== options.coalesce,
+        );
+      }
+      if (options.rawOffset !== undefined) setRawOffset(this.db, sessionId, options.rawOffset);
+      return stored;
+    });
+  }
+
+  /**
+   * Close a turn: write the coalesced `message` and delete the deltas and thinking rows that
+   * streamed into it, in one transaction. The message carries the same `id` its deltas did, so a
+   * client swaps the content by id rather than by position.
+   */
+  endTurn(
+    sessionId: SessionId,
+    message: Extract<SessionEvent, { type: "message" }>,
+    options: EndTurnOptions = {},
+  ): StoredEvent {
+    return this.commit(sessionId, [{ event: message, ts: options.ts ?? this.now() }], {
+      coalesce: message.id,
+      ...(options.rawOffset === undefined ? {} : { rawOffset: options.rawOffset }),
+    })[0] as StoredEvent;
+  }
+
+  /**
+   * Remove every event of a session, for `reindex`: the raw log on the host is the source, so the
+   * hub translates it again from the start. The search index goes with the rows.
+   */
+  clear(sessionId: SessionId): void {
+    this.db.prepare("delete from event where session_id = ?").run(sessionId);
+  }
+
+  /**
+   * One page of a session's transcript: the tail with no cursor, forward from `after`, or back from
+   * `before`. Strictly `seq >` / `seq <`, never arithmetic on the cursor (ADR 0022).
+   */
+  page(query: EventsQuery): EventPage {
+    this.session(query.sessionId);
+    const limit = boundedLimit(query.limit, DEFAULT_PAGE, MAX_PAGE);
+    const sessionId = query.sessionId;
+    const tail = this.tail(sessionId);
+
+    let rows: EventRow[];
+    if (query.after !== undefined) {
+      rows = this.select("seq > ? order by seq asc limit ?", sessionId, query.after, limit);
+    } else if (query.before !== undefined) {
+      rows = this.select(
+        "seq < ? order by seq desc limit ?",
+        sessionId,
+        query.before,
+        limit,
+      ).reverse();
+    } else {
+      rows = this.select("1 = 1 order by seq desc limit ?", sessionId, limit).reverse();
+    }
+
+    const events = rows.map(toStored);
+    const first = events[0]?.seq;
+    const last = events[events.length - 1]?.seq;
+    return {
+      sessionId,
+      events,
+      tail,
+      older: first !== undefined && this.existsBefore(sessionId, first),
+      newer: last !== undefined && last < tail,
+    };
+  }
+
+  /**
+   * Full-text search over one session's transcript, newest first. Deltas are indexed while they
+   * live and go when they coalesce, so a finished turn is found by its message, once.
+   */
+  search(sessionId: SessionId, text: string, limit: number = DEFAULT_PAGE): StoredEvent[] {
+    this.session(sessionId);
+    const match = ftsQuery(text);
+    if (match === undefined) return [];
+    const rows = this.db
+      .prepare(
+        `select event.seq, event.ts, event.payload
+           from event_fts join event on event.rowid = event_fts.rowid
+          where event_fts.session_id = ? and event_fts match ?
+          order by event.seq desc limit ?`,
+      )
+      .all(sessionId, match, boundedLimit(limit, DEFAULT_PAGE, MAX_PAGE)) as unknown as EventRow[];
+    return rows.map(toStored);
+  }
+
+  private insert(sessionId: SessionId, event: SessionEvent, ts: number, seq: number): StoredEvent {
+    // Redact before anything is written or indexed: what the log holds is what a follower gets back.
+    const safe = redactEvent(event, this.secrets);
+    this.db
+      .prepare(
+        "insert into event (session_id, seq, ts, kind, message_id, search_text, payload) values (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        sessionId,
+        seq,
+        ts,
+        safe.type,
+        messageIdOf(safe) ?? null,
+        searchTextOf(safe) ?? null,
+        JSON.stringify(safe),
+      );
+    return { ...safe, seq, ts };
+  }
+
+  private deleteDeltas(sessionId: SessionId, messageId: string): void {
+    this.db
+      .prepare(
+        "delete from event where session_id = ? and message_id = ? and kind in ('delta', 'thinking')",
+      )
+      .run(sessionId, messageId);
+  }
+
+  private select(where: string, ...params: (string | number)[]): EventRow[] {
+    return this.db
+      .prepare(`select ${EVENT_COLUMNS} from event where session_id = ? and ${where}`)
+      .all(...params) as unknown as EventRow[];
+  }
+
+  private existsBefore(sessionId: SessionId, seq: number): boolean {
+    return (
+      this.db
+        .prepare("select 1 as found from event where session_id = ? and seq < ? limit 1")
+        .get(sessionId, seq) !== undefined
+    );
+  }
+
+  private session(sessionId: SessionId): SessionRecord {
+    const session = getSession(this.db, sessionId);
+    if (session === undefined) throw new Error(`no such session: ${sessionId}`);
+    return session;
+  }
+}
+
+function toStored(row: EventRow): StoredEvent {
+  return { ...(JSON.parse(row.payload) as SessionEvent), seq: row.seq, ts: row.ts };
+}
+
+/** One event of a batch, with the time the raw frame carried when it has one. */
+export interface EventEntry {
+  event: SessionEvent;
+  ts?: number;
+}
+
+export interface CommitOptions {
+  /** A message id whose deltas and thinking rows this batch replaces: a turn ending here. */
+  coalesce?: string;
+  /** The byte offset in the relay's raw log these events were translated from. */
+  rawOffset?: number;
+}
+
+export interface EndTurnOptions {
+  /** The time the frame carried; now when absent. */
+  ts?: number;
+  /** The byte offset in the relay's raw log this message was translated from. */
+  rawOffset?: number;
+}
+
+/**
+ * What a search can find in an event, or `undefined` for the kinds that have nothing to read. This
+ * is the whole of the index: text a person typed or a tool printed.
+ */
+export function searchTextOf(event: SessionEvent): string | undefined {
+  switch (event.type) {
+    case "message":
+      return join([event.text, event.thinking]);
+    case "delta":
+    case "thinking":
+      return event.text;
+    case "notice":
+      return event.message;
+    case "tool":
+      return join([
+        event.name,
+        event.args === undefined ? undefined : summarizeArgs(event.args),
+        event.result,
+      ]);
+    default:
+      return undefined;
+  }
+}
+
+function join(parts: (string | undefined)[]): string | undefined {
+  const kept = parts.filter((part): part is string => part !== undefined && part !== "");
+  return kept.length === 0 ? undefined : kept.join("\n");
+}
+
+/**
+ * A user's words as an FTS5 query: every token quoted, so punctuation is a search term and not an
+ * operator, and all of them required. A token with no letter or digit in it is dropped, because
+ * FTS5's tokenizer would reduce it to nothing and a phrase of no tokens is an error, not a miss.
+ * `undefined` when there is nothing left to search for.
+ */
+export function ftsQuery(text: string): string | undefined {
+  const tokens = text
+    .split(/\s+/)
+    .filter((token) => /[\p{L}\p{N}]/u.test(token))
+    .map((token) => `"${token.replaceAll('"', '""')}"`);
+  if (tokens.length === 0) return undefined;
+  return tokens.join(" and ");
+}

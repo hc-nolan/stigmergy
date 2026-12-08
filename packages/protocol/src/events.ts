@@ -122,7 +122,24 @@ export function isSessionEventType(value: unknown): value is SessionEventType {
 }
 
 /**
- * An event as the log holds it. `seq` is minted by the hub, starts at 1 and rises by one per event
- * of the session, with no gaps; it is the only cursor a reader uses. `ts` is epoch ms.
+ * An event as the log holds it. `seq` is minted by the hub and is the only cursor a reader uses.
+ * It starts at 1 and always rises, but it is a position and not a count: coalescing a turn deletes
+ * its deltas, so gaps are legal and paging is strictly `seq > after` ([0022](../../../docs/decisions/0022-seq-is-a-cursor.md)).
+ * `ts` is epoch ms.
  */
 export type StoredEvent = SessionEvent & { seq: number; ts: number };
+
+/** The id of the message an event belongs to: a `message`'s own id, or the `messageId` a delta
+ * streams into. Every other kind belongs to no message, so the column holds one thing only and
+ * `group by message_id` groups by message. */
+export function messageIdOf(event: SessionEvent): string | undefined {
+  switch (event.type) {
+    case "message":
+      return event.id;
+    case "delta":
+    case "thinking":
+      return event.messageId;
+    default:
+      return undefined;
+  }
+}

@@ -350,9 +350,13 @@ describe("the relay", () => {
     // An offset that is not a boundary is still refused, even on a log nobody is appending to.
     expect(() => log.serve(second + 1, () => {})).toThrow(/not the start of a record/);
     log.close();
-    expect(chunks.map((chunk) => chunk.offset)).toEqual(
+    // The relay is still running, so it may have appended after the snapshot above (its exit
+    // record, a trailing frame). What is asserted is that the reopened log serves the same
+    // boundaries from `second` onward, starting exactly where the earlier read started.
+    expect(chunks.slice(0, read.chunks.length - 1).map((chunk) => chunk.offset)).toEqual(
       read.chunks.slice(1).map((chunk) => chunk.offset),
     );
+    expect(chunks[0]?.offset).toBe(second);
   });
 
   it("reports why the agent could not start, not a closed file", async () => {

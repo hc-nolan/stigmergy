@@ -26,6 +26,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0019](0019-hostd-local-run.md)    | On the operator's machine, hostd is the hub's detached child         |
 | [0020](0020-relay.md)              | The relay: one detached process per session, in hostd's bundle       |
 | [0021](0021-hostd.md)              | hostd: one connection, no filesystem scoping, finished logs are read |
+| [0022](0022-seq-is-a-cursor.md)    | `seq` is a cursor, not a count: coalescing leaves gaps               |
 
 New records copy this shape:
 
