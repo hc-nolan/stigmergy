@@ -1,0 +1,65 @@
+name: e2e
+
+# The browser check on every PR and on main: the built web package, in a fresh container, as a user
+# with no Stigmergy config (design §12, G15; ADR 0014).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: e2e-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # The image carries the browser build, so its tag has to be the library's version: read it
+      # rather than write it out twice, where a bump would silently leave them apart.
+      - name: Read the Playwright version
+        run: |
+          version=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
+          echo "PLAYWRIGHT_VERSION=$version" >> "$GITHUB_ENV"
+
+      - run: pnpm build:web
+
+      # The container is the fresh machine: empty HOME, nothing installed in it but Node and the
+      # browsers, and the checkout mounted read-write only so results can come back out. The user
+      # matches the runner's, so what the test writes is not left owned by root. HOME is a scratch
+      # directory rather than a user's, since nobody is logged in here.
+      - name: Playwright in a fresh container
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          docker run --rm --ipc=host \
+            --user "$(id -u):$(id -g)" \
+            --env CI=1 \
+            --env HOME=/tmp/home \
+            --volume "$PWD:/repo" \
+            --volume "$RUNNER_TEMP/home:/tmp/home" \
+            --workdir /repo \
+            "mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble" \
+            node node_modules/@playwright/test/cli.js test
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
