@@ -34,24 +34,40 @@ function translate(state: State, record: RawRecord): { state: State; events: Ses
 2. **`out` is pi's JSON-lines RPC, mapped by a table.** The mapping is the reviewable part of this
    decision:
 
-   | pi record                                        | event                                                                                                                   |
-   | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-   | `agent_start`, `turn_start`                      | `status running` with `since` = the record's `ts`                                                                       |
-   | `message_start` / `message_update`               | `delta` (text) and `thinking` (reasoning), both carrying the message id                                                 |
-   | `message_end` (assistant)                        | the streamed text buffered, not yet written: the turn-end `message` is written once                                     |
-   | `message_end` (user), echoed from `in`           | `message role: user`, written when the `in` frame is logged                                                             |
-   | `tool_execution_start`                           | `tool status: running` with `args`                                                                                      |
-   | `tool_execution_update`                          | `tool` again, same `id`, for a subagent's progress or a todo list                                                       |
-   | `tool_execution_end`                             | `tool status: ok \| error` with `result`, same `id`                                                                     |
-   | `extension_ui_request` (confirm)                 | `permission`, with the options the frame carries                                                                        |
-   | `extension_ui_request` (select, input)           | `question`                                                                                                              |
-   | `extension_ui_request` (editor, unknown)         | `desk-prompt`: reported, never answerable from the console                                                              |
-   | `extension_ui_response`                          | `permission-resolved` / `question-result` — from the `in` frame, not the agent's echo                                   |
-   | `agent_end`                                      | `endTurn`: the coalesced `message` (text + thinking), the deltas deleted with it, `status idle`, then `usage`/`context` |
-   | `agent_settled`                                  | `status idle` if the turn did not already end there                                                                     |
-   | `thinking_level_changed`, `session_info_changed` | `status` with the new level/model; live state, so it is also a `session` frame at the hub                               |
-   | `err` stream                                     | `raw stream: stderr`                                                                                                    |
-   | `exit` record                                    | `status exited`, plus a `notice error` for a non-zero code or a signal                                                  |
+   | pi record                                               | event                                                                                                                   |
+   | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+   | `agent_start`, `turn_start`                             | `status running` with `since` = the record's `ts`                                                                       |
+   | `message_start` / `message_update`                      | `delta` (text) and `thinking` (reasoning), both carrying the message id                                                 |
+   | `message_end` (assistant)                               | the streamed text buffered, not yet written: the turn-end `message` is written once                                     |
+   | `message_end` (user), echoed from `in`                  | `message role: user`, written when the `in` frame is logged                                                             |
+   | `tool_execution_start`                                  | `tool status: running` with `args`                                                                                      |
+   | `tool_execution_update`                                 | `tool` again, same `id`, for a subagent's progress or a todo list                                                       |
+   | `tool_execution_end`                                    | `tool status: ok \| error` with `result`, same `id`                                                                     |
+   | `extension_ui_request` (select)                         | `permission kind: "select"`, the frame's `options` and `timeout`                                                        |
+   | `extension_ui_request` (confirm)                        | `permission kind: "confirm"`                                                                                            |
+   | `extension_ui_request` (input)                          | `permission kind: "input"`, the frame's `placeholder`                                                                   |
+   | `extension_ui_request` (editor)                         | `permission kind: "editor"` with `prefill`; the answer is the text the operator edited                                  |
+   | `extension_ui_request` (an unknown method)              | `desk-prompt`: reported, not answerable — this build lacks its response shape                                           |
+   | `extension_ui_request` (notify)                         | `notice` at the frame's `notifyType`                                                                                    |
+   | `extension_ui_request` (setStatus, setWidget, setTitle) | live session state: a `session` frame, never stored                                                                     |
+   | `extension_ui_response`                                 | `permission-resolved` / `question-result` — from the `in` frame, not the agent's echo                                   |
+   | `agent_end`                                             | `endTurn`: the coalesced `message` (text + thinking), the deltas deleted with it, `status idle`, then `usage`/`context` |
+   | `agent_settled`                                         | `status idle` if the turn did not already end there                                                                     |
+   | `thinking_level_changed`, `session_info_changed`        | `status` with the new level/model; live state, so it is also a `session` frame at the hub                               |
+   | `err` stream                                            | `raw stream: stderr`, clipped and indexed; a failing exit adds `notice error`                                           |
+   | `exit` record                                           | `status exited`, plus a `notice error` for a non-zero code or a signal                                                  |
+
+   **Pi asks nothing the console cannot answer** (RPC mode; `docs/rpc-extension-ui.md` in the
+   harness). Every dialog method accepts `cancelled: true`, a request carrying a `timeout` resolves
+   agent-side, and `custom()` degrades to `undefined` rather than blocking — so only a method a newer
+   pi adds can be unanswerable here. The protocol already carries what each card needs:
+   `PermissionKind` is `select | confirm | input | editor`, and `permission` has `options`,
+   `placeholder` and `prefill`. An `editor` answer is the operator's edited text, not an
+   accept-unchanged.
+
+   **A `raw` event is searchable.** Stderr is the one place a failing extension or MCP server says
+   why, so `searchTextOf` gains `raw` (clipped): a line is a console entry and a search hit, with no
+   `notice` per line filling the transcript.
 
 3. **The turn boundary comes from frames.** `agent_end` is the turn end: the translator writes the
    coalesced `message` with the accumulated text and reasoning, and the hub deletes that message's
@@ -97,14 +113,20 @@ function translate(state: State, record: RawRecord): { state: State; events: Ses
 - **Keeping translator state in the hub's database.** Translation must be able to rebuild it, so
   storing it only invents durable state that can disagree with the log.
 
-## Open questions for the operator
+## Settled during review
 
-1. **`err` frames:** `raw` events only, or also a folded `notice`? Proposed: `raw` for the stream, a
-   `notice` only for an exit that is a failure.
-2. **`extension_ui_request` of a kind the console cannot answer** (an editor, an unknown kind):
-   `desk-prompt` (shown as reported, not answerable) — or a `permission` the hub cannot actually
-   satisfy? Proposed: `desk-prompt`.
-3. **Tool results:** keep the full text, or clip at translation and rely on the raw log? Proposed:
-   keep the full text; the hub redacts and indexes it, and clipping is a client concern.
-4. **`usage` / `context`:** per turn at `agent_end`, or per `message_end`? Proposed: per turn, so a
-   long turn does not write two events per message for numbers the client only reads at the end.
+The four questions this record opened with are decided, and the decision above is written to them:
+
+1. **`err` frames** are one `raw` event per line, clipped and indexed, with a `notice error` only for
+   an exit that is a failure. Nothing is hidden, no line is stored twice, and a failed MCP load is
+   findable by search.
+2. **`extension_ui_request`** dialogs are permission cards the console answers — `select`, `confirm`,
+   `input`, and `editor` with its `prefill` — because pi accepts a value or `cancelled` for every one
+   of them. `desk-prompt` is only for a method this build does not know; `notify` is a `notice`, and
+   `setStatus`/`setWidget`/`setTitle` are live session state, never events.
+3. **Tool results** are stored whole; clipping is the client's, and redaction and the index both want
+   the text.
+4. **`usage` and `context`** are written per turn at `agent_end`, not per message.
+
+Remaining: acceptance of the record as a whole. That flips the status line to `accepted` and unblocks
+the implementation.
