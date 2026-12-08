@@ -1,6 +1,7 @@
 // The relay process: everything a session owns on the host, and nothing that needs the hub.
 //
-//   node hostd-<hash>.mjs --relay --id <sessionId> --hostd <hash> [--cwd <dir>] -- <agent argv…>
+//   node hostd-<hash>.mjs --relay --id <sessionId> --hostd <hash> [--cwd <dir>] [--dir <relays>]
+//                            -- <agent argv…>
 //
 // hostd starts it detached, with the agent's environment. It lives as long as the agent does:
 // replacing hostd or the hub cannot touch it, which is the whole reason it exists (ADR 0020).
@@ -11,7 +12,7 @@ import {
   PROTOCOL_VERSION,
   type SessionId,
 } from "@stigmergy-dev/protocol";
-import { type RelayPaths, relayPaths } from "../paths.ts";
+import { type RelayPaths, relayPaths, relayPathsIn } from "../paths.ts";
 import { AgentRelay } from "./agent.ts";
 import { removeDescriptor, writeDescriptor } from "./descriptor.ts";
 import { RawLog } from "./log.ts";
@@ -27,6 +28,8 @@ export interface RelayMainOptions {
   sessionId: SessionId;
   argv: string[];
   cwd?: string;
+  /** The directory the caller keeps relays in. Absent: derived from the environment. */
+  dir?: string;
   hostdHash: ContentHash;
   protocolVersion?: number;
   env?: NodeJS.ProcessEnv;
@@ -44,7 +47,9 @@ export async function runRelay(options: RelayMainOptions): Promise<number | null
   const env = options.env ?? process.env;
   const log = options.log ?? ((line: string) => process.stderr.write(`${stamp()} ${line}\n`));
   const protocolVersion = options.protocolVersion ?? PROTOCOL_VERSION;
-  const paths = relayPaths(options.sessionId, env);
+  const paths = options.dir
+    ? relayPathsIn(options.dir, options.sessionId)
+    : relayPaths(options.sessionId, env);
   const reapMs = options.reapMs ?? envMs(env, "STIGMERGY_RELAY_REAP_MS", DEFAULT_REAP_MS);
 
   const raw = RawLog.create(paths.rawLog);
@@ -149,12 +154,14 @@ export function parseRelayArgs(argv: readonly string[]): RelayMainOptions {
   const agentArgv = argv.slice(separator + 1);
   if (agentArgv.length === 0) throw new Error("the agent's argv is empty");
   const cwd = flags.get("cwd");
+  const dir = flags.get("dir");
   const protocol = flags.get("protocol");
   return {
     sessionId: id,
     argv: agentArgv,
     hostdHash: hostdHash as ContentHash,
     ...(cwd === undefined ? {} : { cwd }),
+    ...(dir === undefined ? {} : { dir }),
     ...(protocol === undefined ? {} : { protocolVersion: Number(protocol) }),
   };
 }

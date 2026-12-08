@@ -16,6 +16,7 @@ import {
   supportedProtocolVersions,
 } from "@stigmergy-dev/protocol";
 import { HostdFailure } from "../failure.ts";
+import { encodeMessage } from "./connection.ts";
 import type { OpContext } from "./ops.ts";
 
 /** What the server asks the daemon to do. The daemon answers or throws a `HostdFailure`. */
@@ -96,12 +97,20 @@ export class HostdServer {
     this.#connections.add(connection);
     let pending = Buffer.alloc(0);
 
-    const send = (message: unknown): void => {
-      if (socket.destroyed || !socket.writable) return;
-      socket.write(`${JSON.stringify(message)}\n`);
+    // Senders own the limit (ADR 0009): a message that does not fit is refused here, because the
+    // hub would otherwise drop the connection and every request multiplexed on it.
+    const send = (message: unknown): boolean => {
+      if (socket.destroyed || !socket.writable) return false;
+      try {
+        socket.write(`${encodeMessage(message)}\n`);
+        return true;
+      } catch {
+        return false;
+      }
     };
-    const fail = (id: number, error: HostdError): void =>
+    const fail = (id: number, error: HostdError): void => {
       send({ type: "error", id, error: { code: error.code, message: error.message } });
+    };
 
     const done = (): void => {
       for (const inflight of connection.inflight.values()) inflight.abort();
@@ -176,7 +185,7 @@ export class HostdServer {
 
   async #handle(
     connection: Connection,
-    send: (message: unknown) => void,
+    send: (message: unknown) => boolean,
     fail: (id: number, error: HostdError) => void,
     message: unknown,
   ): Promise<void> {
@@ -207,10 +216,21 @@ export class HostdServer {
     try {
       const result = await this.#options.operations(request.op as HostdOp, request.params ?? {}, {
         signal: abort.signal,
-        stream: (item) => send({ type: "stream", id, item }),
+        stream: (item) => {
+          if (send({ type: "stream", id, item })) return;
+          // Too big to send: stop the operation and let the answer say why.
+          abort.abort();
+        },
         protocolVersion: this.#options.protocolVersion,
       });
-      send({ type: "result", id, result: result ?? null });
+      // A sender owns the limit (ADR 0009). An answer that does not fit is an error the caller can
+      // read, never a message quietly dropped on a connection it shares with every other request.
+      if (!send({ type: "result", id, result: result ?? null })) {
+        fail(id, {
+          code: "too-large",
+          message: "the answer is over MAX_FRAME_BYTES; ask for less of it",
+        });
+      }
     } catch (error) {
       const failure =
         error instanceof HostdFailure

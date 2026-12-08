@@ -72,7 +72,15 @@ export interface RelayPaths {
 
 /** The four files of a session, in the relay directory for `env`. */
 export function relayPaths(sessionId: SessionId, env: NodeJS.ProcessEnv = process.env): RelayPaths {
-  const dir = relayDir(env);
+  return relayPathsIn(relayDir(env), sessionId);
+}
+
+/**
+ * The four files of a session in a directory named outright. hostd passes its own directory to the
+ * relay it starts, so a `relay.spawn` whose env overrides HOME cannot move the descriptor somewhere
+ * hostd never looks.
+ */
+export function relayPathsIn(dir: string, sessionId: SessionId): RelayPaths {
   const name = relayName(sessionId);
   return {
     dir,

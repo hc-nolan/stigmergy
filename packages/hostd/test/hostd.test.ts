@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync as mkdir, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   type ContentHash,
@@ -24,6 +24,8 @@ import {
 
 const MAIN = resolve(import.meta.dirname, "..", "src", "main.ts");
 const HOSTD_HASH = `sha384-${"0".repeat(96)}` as ContentHash;
+/** A second daemon on the same machine, as an upgrade in progress would be. */
+const OTHER_HASH = `sha384-${"1".repeat(96)}` as ContentHash;
 
 interface Running {
   child: ChildProcess;
@@ -44,25 +46,28 @@ afterEach(async () => {
   await isolation?.cleanup();
 });
 
-function startProcess(env: Record<string, string> = {}): ChildProcess {
-  return spawn(
-    process.execPath,
-    [MAIN, "--hostd", "--hash", HOSTD_HASH, "--root", isolation.home],
-    {
-      cwd: isolation.dir,
-      env: { ...isolation.env, ...env },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+function startProcess(
+  env: Record<string, string> = {},
+  hostdHash: ContentHash = HOSTD_HASH,
+): ChildProcess {
+  return spawn(process.execPath, [MAIN, "--hostd", "--hash", hostdHash, "--root", isolation.home], {
+    cwd: isolation.dir,
+    env: { ...isolation.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
-async function start(token?: string, env: Record<string, string> = {}): Promise<Running> {
+async function start(
+  token?: string,
+  env: Record<string, string> = {},
+  hostdHash: ContentHash = HOSTD_HASH,
+): Promise<Running> {
   let said = "";
-  const child = startProcess(env);
+  const child = startProcess(env, hostdHash);
   child.stderr?.on("data", (chunk: Buffer) => {
     said += chunk.toString("utf8");
   });
-  const path = hostdDescriptorPath(HOSTD_HASH, isolation.env);
+  const path = hostdDescriptorPath(hostdHash, isolation.env);
   const descriptor = await waitFor(
     () => readHostdDescriptor(path),
     "a descriptor",
@@ -322,6 +327,123 @@ describe("hostd", () => {
     ).rejects.toMatchObject({ code: "not-found" });
     expect(existsSync(join(companionsDir(isolation.env), `bad-${hash}.mjs`))).toBe(false);
   });
+
+  it("answers a spawn it cannot start instead of dying with it", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    await expect(
+      hostd.client.call("relay.spawn", {
+        sessionId: mintSessionId("test"),
+        argv: ["pi"],
+        cwd: join(isolation.dir, "no-such-directory"),
+      }),
+    ).rejects.toMatchObject({ code: "not-found" });
+    // The daemon is still serving: an unhandled `error` from a child would have killed it.
+    expect((await hostd.client.call("inventory", {})).roots).toEqual([isolation.home]);
+  }, 20_000);
+
+  it("keeps a relay's directory the daemon's, whatever HOME the spawn asks for", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    const elsewhere = join(isolation.dir, "elsewhere");
+    mkdir(elsewhere, { recursive: true });
+    // `env` is the agent's environment. Deriving the descriptor's path from it put the descriptor
+    // where this daemon would never look, and the session then read as a spawn timeout.
+    await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: ["pi"],
+      cwd: isolation.dir,
+      env: { HOME: elsewhere, XDG_STATE_HOME: join(elsewhere, "state") },
+    });
+    const listed = await hostd.client.call("relay.list", {});
+    expect(listed.map((relay) => relay.sessionId)).toEqual([sessionId]);
+    await hostd.client.call("relay.input", {
+      sessionId,
+      frame: '{"id":"1","type":"prompt","message":"hi"}',
+    });
+    const read = await collect<RawChunk, { next: number }>(
+      hostd.client.request("relay.read", { sessionId, after: 0 }),
+    );
+    expect(read.items.length).toBeGreaterThan(0);
+    expect(await hostd.client.call("relay.stop", { sessionId })).toEqual({ stopped: true });
+  }, 20_000);
+
+  it("refuses an answer too large for one message, and keeps the connection", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    // A directory whose listing cannot fit in one message: 4000 long names is over a mebibyte.
+    const many = join(isolation.home, "many");
+    mkdir(many);
+    for (let index = 0; index < 4000; index += 1) {
+      writeFileSync(join(many, `${String(index).padStart(6, "0")}-${"x".repeat(200)}`), "");
+    }
+    await expect(hostd.client.call("fs.list", { path: many })).rejects.toMatchObject({
+      code: "too-large",
+    });
+    // One refused answer must not take the multiplexed connection with it.
+    expect(await hostd.client.call("fs.list", { path: isolation.dir })).toBeDefined();
+  }, 30_000);
+
+  it("adopts a live relay after the daemon that spawned it is gone", async () => {
+    isolation = useIsolation();
+    const first = await start();
+    const sessionId = mintSessionId("test");
+    await first.client.call("relay.spawn", { sessionId, argv: ["pi"], cwd: isolation.dir });
+    await first.client.call("relay.input", {
+      sessionId,
+      frame: '{"id":"1","type":"prompt","message":"hi"}',
+    });
+    // A crash, not a shutdown: nothing gets the chance to tidy up.
+    first.client.close();
+    first.child.kill("SIGKILL");
+    await new Promise((done) => first.child.once("exit", done));
+
+    const second = await start(undefined, {}, OTHER_HASH);
+    const listed = await second.client.call("relay.list", {});
+    expect(listed.map((relay) => relay.sessionId)).toEqual([sessionId]);
+    const read = await collect<RawChunk, { next: number }>(
+      second.client.request("relay.read", { sessionId, after: 0 }),
+    );
+    expect(read.items.length).toBeGreaterThan(0);
+    expect(await second.client.call("relay.stop", { sessionId })).toEqual({ stopped: true });
+  }, 20_000);
+
+  it("reads a finished session's log from a fresh daemon, and serves concurrent requests", async () => {
+    isolation = useIsolation();
+    const first = await start();
+    const sessionId = mintSessionId("test");
+    await first.client.call("relay.spawn", { sessionId, argv: ["pi"], cwd: isolation.dir });
+    await first.client.call("relay.input", {
+      sessionId,
+      frame: '{"id":"1","type":"prompt","message":"hi"}',
+    });
+    await waitFor(async () => {
+      const read = await collect<RawChunk, { next: number }>(
+        first.client.request("relay.read", { sessionId, after: 0 }),
+      );
+      return read.items.some(
+        (chunk) => "dir" in chunk.record && chunk.record.data.includes("Hello world"),
+      );
+    }, "the turn to be logged");
+    await first.client.call("relay.stop", { sessionId });
+    first.client.close();
+    first.child.kill("SIGKILL");
+    await new Promise((done) => first.child.once("exit", done));
+
+    const second = await start(undefined, {}, OTHER_HASH);
+    // Two requests in flight at once on the one connection, one of them the log.
+    const [log, echoed] = await Promise.all([
+      collect<RawChunk, { next: number }>(
+        second.client.request("relay.read", { sessionId, after: 0 }),
+      ),
+      collect<ExecOutput, ExecExit>(
+        second.client.request("exec", { argv: ["sh", "-c", "sleep 0.2; echo done"] }),
+      ),
+    ]);
+    expect(log.items.at(-1)?.record).toHaveProperty("exit");
+    expect(text(echoed.items, "stdout")).toBe("done\n");
+  }, 20_000);
 
   it("removes its descriptor when it is asked to stop", async () => {
     isolation = useIsolation();
