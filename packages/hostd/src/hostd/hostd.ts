@@ -17,8 +17,8 @@ import {
   type RelayInfo,
   type SessionId,
 } from "@stigmergy-dev/protocol";
-import { badParams, HostdFailure } from "../failure.ts";
-import { relayPaths } from "../paths.ts";
+import { badParams, fromSystemError, HostdFailure } from "../failure.ts";
+import { relayPathsIn } from "../paths.ts";
 import { RelayClient } from "../relay/client.ts";
 import { isAlive, listDescriptors, readDescriptor, removeDescriptor } from "../relay/descriptor.ts";
 import { RawLog } from "../relay/log.ts";
@@ -149,7 +149,7 @@ export class Hostd {
     const cwd = string(params, "cwd");
     const env = optional(params, "env", isEnv, "a map of strings") ?? {};
 
-    const paths = relayPaths(sessionId, this.#env() as NodeJS.ProcessEnv);
+    const paths = relayPathsIn(this.#options.relaysDir, sessionId);
     const existing = readDescriptor(paths.descriptor, paths.dir);
     if (existing ? isAlive(existing.pid) : this.#relays.has(sessionId)) {
       throw new HostdFailure("failed", `${sessionId} already has a relay`);
@@ -181,6 +181,10 @@ export class Hostd {
         this.#options.hostdHash,
         "--cwd",
         cwd,
+        // Named outright, not derived from the environment: a `relay.spawn` env that overrides
+        // HOME must not move the descriptor away from where this daemon will look for it.
+        "--dir",
+        this.#options.relaysDir,
         "--",
         ...agentArgv,
       ],
@@ -194,9 +198,20 @@ export class Hostd {
     );
     closeSync(log);
     child.unref();
+    // A spawn that fails (a cwd that has been deleted, a Node that cannot start) emits `error`, and
+    // an unhandled one takes the whole daemon with it: record it and answer the request instead.
+    let spawnError: Error | undefined;
+    child.once("error", (error) => {
+      spawnError = error;
+    });
 
     const deadline = Date.now() + (this.#options.spawnTimeoutMs ?? SPAWN_TIMEOUT_MS);
     while (!readDescriptor(paths.descriptor, paths.dir)) {
+      if (spawnError) {
+        const failed = fromSystemError(spawnError, `spawn ${sessionId}`);
+        rmSync(paths.descriptor, { force: true });
+        throw failed;
+      }
       if (child.exitCode !== null || Date.now() > deadline) {
         rmSync(paths.descriptor, { force: true });
         throw new HostdFailure(
@@ -215,7 +230,7 @@ export class Hostd {
   async #list(): Promise<RelayInfo[]> {
     const infos: RelayInfo[] = [];
     for (const descriptor of listDescriptors(this.#options.relaysDir)) {
-      const paths = relayPaths(descriptor.sessionId, this.#env() as NodeJS.ProcessEnv);
+      const paths = relayPathsIn(this.#options.relaysDir, descriptor.sessionId);
       if (!isAlive(descriptor.pid)) {
         this.#forget(descriptor.sessionId);
         continue;
@@ -240,7 +255,7 @@ export class Hostd {
     // A relay that has ended leaves a closed client behind: drop it and let the descriptor decide
     // whether the session is finished (no descriptor) or a new relay has taken the id.
     if (cached) this.#relays.delete(sessionId);
-    const paths = relayPaths(sessionId, this.#env() as NodeJS.ProcessEnv);
+    const paths = relayPathsIn(this.#options.relaysDir, sessionId);
     const descriptor = readDescriptor(paths.descriptor, paths.dir);
     if (!descriptor || !isAlive(descriptor.pid)) {
       this.#forget(sessionId);
@@ -262,7 +277,7 @@ export class Hostd {
   #forget(sessionId: SessionId, after?: () => void): void {
     this.#relays.get(sessionId)?.close();
     this.#relays.delete(sessionId);
-    removeDescriptor(relayPaths(sessionId, this.#env() as NodeJS.ProcessEnv).descriptor);
+    removeDescriptor(relayPathsIn(this.#options.relaysDir, sessionId).descriptor);
     after?.();
   }
 
@@ -285,7 +300,7 @@ export class Hostd {
     const after = optional(params, "after", isOffset, "a byte offset");
     if (after === undefined) throw badParams("after must be a byte offset");
     const follow = optional(params, "follow", isBoolean, "a boolean") ?? false;
-    const paths = relayPaths(sessionId, this.#env() as NodeJS.ProcessEnv);
+    const paths = relayPathsIn(this.#options.relaysDir, sessionId);
 
     try {
       const relay = await this.#client(sessionId);
