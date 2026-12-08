@@ -36,9 +36,11 @@ bundle:** `node hostd-<hash>.mjs --relay --id <sessionId> -- …`.
   hostd restart and an upgrade are then the same event.
 - **Signals.** SIGTERM is ignored while the agent lives. Once the agent has ended, SIGTERM unlinks the
   socket and the descriptor. `relay.stop` is SIGTERM to the agent with SIGKILL after the grace window.
-- **Twelve hours idle reaps it.** A relay no client has attached to for 12 h stops its agent and
-  exits; the session resumes later through `agentSessionId`. "Idle" never includes an agent that is
-  working.
+- **Twelve hours of silence with nobody attached reaps it.** A relay with no connected peer, and no
+  frame in either direction, for 12 h stops its agent and exits; the session resumes later through
+  `agentSessionId`. It is a leak guard, not a policy about parked sessions: with the hub attached,
+  the hub's translator is a client, so it never fires for a session somebody is driving. The relay
+  cannot tell a console from the hub, and must not try to.
 
 ## Consequences
 
@@ -46,8 +48,9 @@ bundle:** `node hostd-<hash>.mjs --relay --id <sessionId> -- …`.
   running relay, so the coupling in a single bundle costs nothing that matters.
 - Every per-session fact lives in three files beside the session id, which is what lets any hostd
   adopt any relay and makes the hub restart in the M1 exit check empty.
-- A parked session is not warm after 12 h. Resuming one is the harness's job, and pi has
-  `agentSessionId` for it.
+- The reap fires only when nothing is connected: a hub restart leaves relays to be re-adopted, and a
+  hub that never returns leaves agents that stop themselves after 12 h. Stopping a parked session
+  while the hub is up is the hub's idle-close policy (plan M1, work package 4), not the relay's.
 - Raw logs grow without bound, by design. Disk, not memory, is the resource to watch.
 
 Rejected: **hostd owning the agent's stdio** (an update would end every session; G7 rules it out);
