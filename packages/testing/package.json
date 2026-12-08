@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@stigmergy-dev/hostd": "workspace:*",
     "@stigmergy-dev/protocol": "workspace:*"
   },
   "devDependencies": {
