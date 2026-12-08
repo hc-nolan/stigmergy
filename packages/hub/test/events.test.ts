@@ -189,6 +189,22 @@ describe("translating a batch", () => {
     db.close();
   });
 
+  it("refuses a batch whose offset does not move forward", () => {
+    const { log, session, db } = fresh();
+    log.commit(session.id, [{ event: said("one") }], { rawOffset: 500 });
+
+    // A stale read, or a repeat, would append out of raw order and make a reindex mint new numbers.
+    expect(() => log.commit(session.id, [{ event: said("two") }], { rawOffset: 400 })).toThrow(
+      /must move forward/,
+    );
+    expect(() => log.commit(session.id, [{ event: said("two") }], { rawOffset: 500 })).toThrow(
+      /must move forward/,
+    );
+    expect(log.tail(session.id)).toBe(1);
+    expect(getSession(db, session.id)?.rawOffset).toBe(500);
+    db.close();
+  });
+
   it("closes a turn and advances the offset in the same batch", () => {
     const { log, session, db } = fresh();
     log.append(session.id, delta("half a sen"));

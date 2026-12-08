@@ -15,7 +15,8 @@ import {
   summarizeArgs,
 } from "@stigmergy-dev/protocol";
 import { boundedLimit, type Database, transaction } from "./db.ts";
-import { setRawOffset } from "./sessions.ts";
+import { redactEvent } from "./redact.ts";
+import { getSession, type SessionRecord, setRawOffset } from "./sessions.ts";
 
 /** What a client gets when it asks for a page without saying how big. */
 export const DEFAULT_PAGE = 100;
@@ -38,10 +39,13 @@ const EVENT_COLUMNS = "seq, ts, payload";
 export class EventLog {
   readonly db: Database;
   readonly now: () => number;
+  /** The hub's own credentials, which are scrubbed verbatim wherever they appear in an event. */
+  readonly secrets: readonly string[];
 
-  constructor(db: Database, now: () => number = Date.now) {
+  constructor(db: Database, now: () => number = Date.now, secrets: readonly string[] = []) {
     this.db = db;
     this.now = now;
+    this.secrets = secrets;
   }
 
   /** A session's newest `seq`, or 0 when it has no events. */
@@ -74,8 +78,16 @@ export class EventLog {
     entries: readonly EventEntry[],
     options: CommitOptions = {},
   ): StoredEvent[] {
-    this.assertSession(sessionId);
     return transaction(this.db, () => {
+      const session = this.session(sessionId);
+      // Events are appended in raw order or not at all. A batch that does not advance the offset is
+      // a stale or repeated read, and appending it would make `seq` order differ from the log, so a
+      // reindex could not reproduce the same numbers (ADR 0022).
+      if (options.rawOffset !== undefined && options.rawOffset <= session.rawOffset) {
+        throw new Error(
+          `raw offset must move forward: ${options.rawOffset} <= ${session.rawOffset}`,
+        );
+      }
       // One read of the tail for the whole batch: the write lock is held, so nothing else moves it.
       let seq = this.tail(sessionId);
       let stored = entries.map((entry) => {
@@ -126,7 +138,7 @@ export class EventLog {
    * `before`. Strictly `seq >` / `seq <`, never arithmetic on the cursor (ADR 0022).
    */
   page(query: EventsQuery): EventPage {
-    this.assertSession(query.sessionId);
+    this.session(query.sessionId);
     const limit = boundedLimit(query.limit, DEFAULT_PAGE, MAX_PAGE);
     const sessionId = query.sessionId;
     const tail = this.tail(sessionId);
@@ -162,7 +174,7 @@ export class EventLog {
    * live and go when they coalesce, so a finished turn is found by its message, once.
    */
   search(sessionId: SessionId, text: string, limit: number = DEFAULT_PAGE): StoredEvent[] {
-    this.assertSession(sessionId);
+    this.session(sessionId);
     const match = ftsQuery(text);
     if (match === undefined) return [];
     const rows = this.db
@@ -177,6 +189,8 @@ export class EventLog {
   }
 
   private insert(sessionId: SessionId, event: SessionEvent, ts: number, seq: number): StoredEvent {
+    // Redact before anything is written or indexed: what the log holds is what a follower gets back.
+    const safe = redactEvent(event, this.secrets);
     this.db
       .prepare(
         "insert into event (session_id, seq, ts, kind, message_id, search_text, payload) values (?, ?, ?, ?, ?, ?, ?)",
@@ -185,12 +199,12 @@ export class EventLog {
         sessionId,
         seq,
         ts,
-        event.type,
-        messageIdOf(event) ?? null,
-        searchTextOf(event) ?? null,
-        JSON.stringify(event),
+        safe.type,
+        messageIdOf(safe) ?? null,
+        searchTextOf(safe) ?? null,
+        JSON.stringify(safe),
       );
-    return { ...event, seq, ts };
+    return { ...safe, seq, ts };
   }
 
   private deleteDeltas(sessionId: SessionId, messageId: string): void {
@@ -215,9 +229,10 @@ export class EventLog {
     );
   }
 
-  private assertSession(sessionId: SessionId): void {
-    const row = this.db.prepare("select 1 as found from session where id = ?").get(sessionId);
-    if (row === undefined) throw new Error(`no such session: ${sessionId}`);
+  private session(sessionId: SessionId): SessionRecord {
+    const session = getSession(this.db, sessionId);
+    if (session === undefined) throw new Error(`no such session: ${sessionId}`);
+    return session;
   }
 }
 

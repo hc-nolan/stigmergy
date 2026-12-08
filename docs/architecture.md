@@ -127,7 +127,7 @@ event_fts (FTS5 over the text of message/delta-coalesced/tool args+results/notic
 
 | Need                        | Mechanism                                       |
 | --------------------------- | ----------------------------------------------- |
-| First attach                | `events(after: tail - page)`                    |
+| First attach                | the tail page: `events(limit)`                  |
 | Reattach                    | `events(after: lastSeq)`                        |
 | Scroll back                 | `events(before: firstSeq, limit)`               |
 | Stored conversation preview | the same table, imported once (below)           |
@@ -375,6 +375,8 @@ worse than none.
 - **Secrets.** Tool output contains them. Redact at write time into `event` (known token formats,
   `*_KEY=`/`*_TOKEN=` assignments, and the hub's own credentials verbatim), and keep the raw log on
   the host only. `sessions_*` default to the session's repo; `scope: "all"` is an explicit argument.
+  The hub does this in `packages/hub/src/redact.ts`, before an event is stored or indexed, so the log
+  and its search index never hold one.
 - **Credentials.** Each agent gets a per-session MCP token, never the console's.
 - **Measurement.** Every memory tool call is in L2 anyway. The desk can show whether sessions
   retrieve, what they retrieve, and whether feedback is positive; a small eval set drawn from real

@@ -7,4 +7,5 @@
 export * from "./db.ts";
 export * from "./events.ts";
 export * from "./paths.ts";
+export * from "./redact.ts";
 export * from "./sessions.ts";
