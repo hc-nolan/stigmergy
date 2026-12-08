@@ -26,14 +26,16 @@ export const MAX_RECORD_BYTES = 128 * 1024;
 
 /**
  * Split bytes into chunks of at most `max`, in order. Empty input is one empty chunk. Each chunk
- * is a copy, so the caller may reuse the source buffer while the chunks are still being sent.
+ * is a plain `Uint8Array` copy, so the caller may reuse the source buffer while the chunks are
+ * still being sent. (A subclass's own `slice` may return a view, as Node's `Buffer` does, so this
+ * never calls it.)
  */
 export function chunkBytes(bytes: Uint8Array, max: number = MAX_CHUNK_BYTES): Uint8Array[] {
   if (!Number.isInteger(max) || max <= 0) throw new RangeError(`bad chunk size: ${max}`);
-  if (bytes.length === 0) return [bytes.slice()];
+  if (bytes.length === 0) return [new Uint8Array(0)];
   const chunks: Uint8Array[] = [];
   for (let start = 0; start < bytes.length; start += max) {
-    chunks.push(bytes.slice(start, start + max));
+    chunks.push(new Uint8Array(bytes.subarray(start, start + max)));
   }
   return chunks;
 }
@@ -57,7 +59,9 @@ export type RawRecord =
       encoding?: "base64";
       /**
        * The frame was longer than `MAX_RECORD_BYTES`: it continues in the next record of the same
-       * `dir`. The reader joins the parts before translating.
+       * `dir`. Each part's `data` stands alone: a base64 part is decoded on its own, and the reader
+       * joins the decoded bytes, never the base64 text, before translating. The parts of one
+       * frame share an encoding.
        */
       more?: true;
     }
@@ -157,8 +161,9 @@ export interface HostdOps {
   "relay.stop": { params: { sessionId: SessionId }; result: { stopped: boolean } };
   /**
    * Write one frame to the agent. A frame longer than `MAX_RECORD_BYTES` (a prompt with images)
-   * is sent as parts, every part but the last marked `more`. Each part is logged as an `in`
-   * record as it arrives; the relay writes the joined frame to the agent after the last one.
+   * is sent as parts, every part but the last marked `more`, all with the same encoding. Each
+   * part is logged as an `in` record as it arrives; after the last one the relay writes the
+   * joined frame to the agent (base64 parts are each decoded, then the bytes joined).
    * `offset` is where the part's record starts in the raw log.
    */
   "relay.input": {
@@ -207,7 +212,15 @@ export interface HostdOps {
    * checks the hash of the whole bundle when `last` arrives and refuses a mismatch.
    */
   "companion.install": {
-    params: { name: string; hash: string; index: number; last: boolean; chunk: string };
+    /** `chunk` is base64 of at most `MAX_CHUNK_BYTES` of the bundle. */
+    params: {
+      name: string;
+      hash: string;
+      index: number;
+      last: boolean;
+      chunk: string;
+      encoding: "base64";
+    };
     result: { stored: boolean };
   };
 }

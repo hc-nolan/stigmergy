@@ -124,3 +124,36 @@ describe("review follow-ups", () => {
     expect(JSON.parse(parts.map((part) => part.frame).join(""))).toEqual({ a: 1 });
   });
 });
+
+describe("chunkBytes with a view-returning subclass", () => {
+  // Node's Buffer is a Uint8Array whose `slice` returns a view, not a copy.
+  class ViewSlice extends Uint8Array {
+    override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+      return this.subarray(start, end);
+    }
+  }
+
+  it("still copies", () => {
+    const source = new ViewSlice([1, 2, 3, 4]);
+    const chunks = chunkBytes(source, 2);
+    source.fill(0);
+    expect(chunks.map((chunk) => [...chunk])).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(chunkBytes(new ViewSlice(0))[0]).not.toBeInstanceOf(ViewSlice);
+  });
+});
+
+describe("base64 parts", () => {
+  it("join as decoded bytes, not as base64 text", () => {
+    const bytes = Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x01]);
+    const parts = chunkBytes(bytes, 2).map((chunk) => btoa(String.fromCharCode(...chunk)));
+    const joined = Uint8Array.from(
+      parts.flatMap((part) => [...atob(part)].map((char) => char.charCodeAt(0))),
+    );
+    expect(joined).toEqual(bytes);
+    // Concatenating the base64 text instead breaks at the first padded part.
+    expect(() => atob(parts.join(""))).toThrow();
+  });
+});

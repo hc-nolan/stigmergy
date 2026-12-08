@@ -21,14 +21,15 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
       issues: write
     env:
       PR: ${{ github.event.pull_request.number }}
-      MODEL: opencode-go/deepseek-v4.1-flash
+      # provider/model#variant. hy4-flash offers only the `none` and `high` reasoning variants.
+      MODEL: opencode-go/hy4-flash#high
       OPENCODE_VERSION: 2.4.5
       # Keep the diff well inside the model's context; a larger one is cut and the review says so.
       MAX_DIFF_BYTES: 400000
@@ -44,11 +45,20 @@ jobs:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
-      # The system config outranks any opencode.json a PR adds to the project, so a PR can't widen
-      # what the agent may do: read, glob and grep only, no shell, no edits, no .env files.
+      # Read, glob and grep only: no shell, no edits, no .env files. Then check the rules really
+      # are the agent's: with none loaded the default agent may do anything, and it waits forever
+      # on any `ask`, since no one is there to answer.
       - name: Lock the agent to read-only
         run: |
-          sudo install -D -m 0644 .github/opencode/opencode.json /etc/opencode/opencode.json
+          install -D -m 0644 .github/opencode/opencode.json "$HOME/.config/opencode/opencode.json"
+          opencode debug agents --standalone > "$RUNNER_TEMP/agents.json"
+          jq -c '.[] | select(.id == "build") | .permissions[]' "$RUNNER_TEMP/agents.json"
+          jq -e '
+            .[] | select(.id == "build") | .permissions
+            | (map(.action == "*" and .resource == "*" and .effect == "deny") | index(true)) as $deny
+            | $deny != null and (.[$deny:] | all(.effect != "ask"))
+          ' "$RUNNER_TEMP/agents.json" > /dev/null \
+            || { echo "::error::The read-only rules did not load."; exit 1; }
 
       - name: Fetch the diff
         env:
@@ -70,7 +80,7 @@ jobs:
             echo "::error::The OPENCODE_API_KEY repository secret is not set."
             exit 1
           fi
-          opencode run --standalone --archived --title "PR #$PR review" \
+          timeout 1500 opencode run --standalone --archived --title "PR #$PR review" \
             --model "$MODEL" --file "$RUNNER_TEMP/pr.diff" \
             "$(cat .github/opencode/review-prompt.md)" > "$RUNNER_TEMP/review.md"
           test -s "$RUNNER_TEMP/review.md"
