@@ -54,7 +54,21 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
 
-  packages/hub: {}
+  packages/hub:
+    dependencies:
+      '@stigmergy-dev/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@stigmergy-dev/testing':
+        specifier: workspace:*
+        version: link:../testing
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
 
   packages/memory: {}
 

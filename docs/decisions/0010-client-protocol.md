@@ -1,6 +1,6 @@
 # 0010. The hub ↔ client protocol: requests, replies and following a session
 
-Status: accepted · 2026-12-07
+Status: accepted · 2026-12-07 · its ordering rule is superseded by [0022](0022-seq-is-a-cursor.md)
 
 ## Context
 

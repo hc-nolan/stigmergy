@@ -1,0 +1,126 @@
+// The hub's SQLite file, and the only module that names the binding (ADR 0018).
+//
+// Everything else in the hub asks this module for a connection and the tables it understands.
+// Nothing here knows what an event means: the schema stores what `events.ts` writes and reads, and
+// a migration knows the layout, not the semantics.
+
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export type Database = DatabaseSync;
+
+/** The schema version this build expects. A file at a lower version is migrated on open. */
+export const SCHEMA_VERSION = 1;
+
+/**
+ * One migration per version, applied in order. Each runs in its own transaction, so a failed
+ * migration leaves the file at the version it started at rather than half-way through.
+ *
+ * `event.message_id` and `event.search_text` are derived from the payload at write time rather than
+ * read back out of it: coalescing finds a turn's deltas by `message_id`, and the FTS trigger below
+ * needs the text as a value. The design calls the table a sketch, not a migration; these are the
+ * two columns the reads turned out to need.
+ */
+const MIGRATIONS: readonly (readonly string[])[] = [
+  [
+    `create table session (
+       id text primary key,
+       host text not null,
+       harness text not null,
+       cwd text not null,
+       status text not null,
+       created_at integer not null,
+       raw_offset integer not null default 0
+     ) strict`,
+    `create table event (
+       session_id text not null references session (id) on delete cascade,
+       seq integer not null,
+       ts integer not null,
+       kind text not null,
+       message_id text,
+       search_text text,
+       payload text not null,
+       primary key (session_id, seq)
+     ) strict`,
+    // Coalescing deletes a turn's deltas by the message they streamed into.
+    `create index event_message on event (session_id, message_id)`,
+    `create virtual table event_fts using fts5 (
+       session_id unindexed,
+       text
+     )`,
+    // The index follows the table, so a delete — coalescing a turn, or pruning a closed session —
+    // cannot leave a search hit pointing at a row that is gone. A cascaded delete fires these too.
+    `create trigger event_fts_insert after insert on event
+       when new.search_text is not null begin
+         insert into event_fts (rowid, session_id, text)
+           values (new.rowid, new.session_id, new.search_text);
+       end`,
+    `create trigger event_fts_delete after delete on event begin
+       delete from event_fts where rowid = old.rowid;
+     end`,
+  ],
+];
+
+/**
+ * Open the hub's database, creating it and its directory if they are missing.
+ *
+ * WAL so a reader and the writer do not block each other; `foreign_keys` on, so an event for a
+ * session that does not exist is an error rather than an orphan. Access is synchronous, so every
+ * query in the hub has to be a bounded one (ADR 0018).
+ */
+export function openDatabase(file: string): Database {
+  if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  db.exec("pragma journal_mode = wal");
+  db.exec("pragma foreign_keys = on");
+  db.exec("pragma synchronous = normal");
+  migrate(db);
+  return db;
+}
+
+/** Run `fn` in one transaction, rolling back if it throws. Nothing else may be in flight: the hub
+ * is one process with one connection. */
+export function transaction<T>(db: Database, fn: () => T): T {
+  db.exec("begin immediate");
+  try {
+    const result = fn();
+    db.exec("commit");
+    return result;
+  } catch (error) {
+    db.exec("rollback");
+    throw error;
+  }
+}
+
+/**
+ * A query's bound: the fallback when the caller gave none, refused when it is nonsense, clamped to
+ * `max` when it is too large. Every read has one, because a synchronous query that reads everything
+ * blocks the event loop the hub serves every session from (ADR 0018).
+ */
+export function boundedLimit(value: number | undefined, fallback: number, max: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`bad limit: ${value}`);
+  return Math.min(value, max);
+}
+
+/** The file's schema version. Exported for the test that checks a fresh file is at the newest. */
+export function schemaVersion(db: Database): number {
+  const row = db.prepare("pragma user_version").get() as { user_version?: number } | undefined;
+  return row?.user_version ?? 0;
+}
+
+function migrate(db: Database): void {
+  const from = schemaVersion(db);
+  if (from > SCHEMA_VERSION) {
+    throw new Error(`database schema ${from} is newer than this hub (${SCHEMA_VERSION})`);
+  }
+  for (let version = from; version < SCHEMA_VERSION; version += 1) {
+    const statements = MIGRATIONS[version];
+    if (!statements) throw new Error(`no migration to schema ${version + 1}`);
+    transaction(db, () => {
+      for (const statement of statements) db.exec(statement);
+      db.exec(`pragma user_version = ${version + 1}`);
+    });
+  }
+}

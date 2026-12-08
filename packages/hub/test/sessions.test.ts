@@ -1,0 +1,75 @@
+import { join } from "node:path";
+import { isSessionId, parseSessionId, type SessionId } from "@stigmergy-dev/protocol";
+import { useIsolation } from "@stigmergy-dev/testing";
+import { describe, expect, it } from "vitest";
+import {
+  createSession,
+  getSession,
+  listSessions,
+  openDatabase,
+  setRawOffset,
+  setSessionStatus,
+} from "../src/index.ts";
+
+function fresh() {
+  const isolation = useIsolation();
+  return openDatabase(join(isolation.dir, "hub.db"));
+}
+
+describe("sessions", () => {
+  it("mints the id from the host, and nothing else", () => {
+    const db = fresh();
+    const session = createSession(db, { host: "laptop", harness: "pi", cwd: "/work/repo" }, 1000);
+    expect(isSessionId(session.id)).toBe(true);
+    expect(parseSessionId(session.id)?.host).toBe("laptop");
+    expect(session).toMatchObject({
+      host: "laptop",
+      harness: "pi",
+      cwd: "/work/repo",
+      status: "starting",
+      createdAt: 1000,
+      rawOffset: 0,
+    });
+    expect(getSession(db, session.id)).toEqual(session);
+    db.close();
+  });
+
+  it("refuses a host name that is not one", () => {
+    const db = fresh();
+    expect(() => createSession(db, { host: "lap:top", harness: "pi", cwd: "/w" })).toThrow(
+      /not a host name/,
+    );
+    db.close();
+  });
+
+  it("lists oldest first and answers for an unknown id with undefined", () => {
+    const db = fresh();
+    const later = createSession(db, { host: "box", harness: "pi", cwd: "/w" }, 2000);
+    const earlier = createSession(db, { host: "box", harness: "pi", cwd: "/w" }, 1000);
+    expect(listSessions(db).map((session) => session.id)).toEqual([earlier.id, later.id]);
+    expect(getSession(db, "box:missing" as SessionId)).toBeUndefined();
+    db.close();
+  });
+
+  it("moves the raw offset forward only", () => {
+    const db = fresh();
+    const session = createSession(db, { host: "box", harness: "pi", cwd: "/w" });
+    setRawOffset(db, session.id, 512);
+    expect(getSession(db, session.id)?.rawOffset).toBe(512);
+    // A finished older batch cannot drag the hub back into re-translating.
+    setRawOffset(db, session.id, 128);
+    expect(getSession(db, session.id)?.rawOffset).toBe(512);
+    expect(() => setRawOffset(db, session.id, -1)).toThrow(/non-negative/);
+    expect(() => setRawOffset(db, "box:missing" as SessionId, 1)).toThrow(/no such session/);
+    db.close();
+  });
+
+  it("keeps status on the row, not in the log", () => {
+    const db = fresh();
+    const session = createSession(db, { host: "box", harness: "pi", cwd: "/w" });
+    setSessionStatus(db, session.id, "running");
+    expect(getSession(db, session.id)?.status).toBe("running");
+    expect(db.prepare("select count(*) as count from event").get()).toEqual({ count: 0 });
+    db.close();
+  });
+});

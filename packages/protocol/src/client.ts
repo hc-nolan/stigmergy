@@ -46,7 +46,10 @@ export type EventsQuery = { sessionId: SessionId; limit?: number } & (
 
 export interface EventPage {
   sessionId: SessionId;
-  /** In `seq` order, contiguous. */
+  /**
+   * In `seq` order. Not contiguous: a coalesced turn leaves gaps (ADR 0022). An empty page — a
+   * cursor past the tail, or before the first event — is not an error, and has both flags false.
+   */
   events: StoredEvent[];
   /** The session's newest `seq` when the page was read; 0 for an empty log. */
   tail: number;
@@ -72,8 +75,8 @@ export type ClientMessage =
   | { type: "events"; id: number; query: EventsQuery }
   /**
    * Follow a session live from `after`. The hub sends every event with a higher `seq`, catching
-   * up from the log first, in order and with no gaps, then the session's `session` and `queue`
-   * frames. Following again replaces the earlier follow.
+   * up from the log first, in order, then the session's `session` and `queue` frames. Following
+   * again replaces the earlier follow.
    */
   | { type: "follow"; id: number; sessionId: SessionId; after: number }
   | { type: "unfollow"; id: number; sessionId: SessionId };
@@ -109,12 +112,11 @@ export type HubFrame =
   | { type: "notify"; id: string; title: string; body: string; tag: string };
 
 /**
- * What a client does with a followed session's event, given the last `seq` it applied:
- * `apply` the next one, `skip` one it already has (a page and the follow overlapped), or `gap`
- * when one is missing, in which case it follows again from `last`. `seq` is contiguous per
- * session, so this is the whole ordering rule.
+ * What a client does with a followed session's event, given the last `seq` it applied: `apply` a
+ * newer one, `skip` one it already has (a page and the follow overlapped). A jump is not a gap: the
+ * hub streams from the log in order, and coalescing leaves legal holes, so a client cannot tell a
+ * lost frame from a deleted delta and must not try (ADR 0022).
  */
-export function placeEvent(last: number, seq: number): "apply" | "skip" | "gap" {
-  if (seq === last + 1) return "apply";
-  return seq <= last ? "skip" : "gap";
+export function placeEvent(last: number, seq: number): "apply" | "skip" {
+  return seq > last ? "apply" : "skip";
 }
