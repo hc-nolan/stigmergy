@@ -1,0 +1,81 @@
+name: check
+
+# The gate: typecheck, lint and the unit tests on every PR and on main, plus the denylist guard that
+# keeps one machine's own paths out of a public repository (design §12, G14). E2E is its own
+# workflow (ADR 0014), because it needs a browser image.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A new push makes the previous run pointless, on a PR. On main every commit gets its own run.
+concurrency:
+  group: check-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor from .nvmrc, and the LTS line above it (ADR 0006). Both have to pass: the floor
+        # is what a host runs, and the newest line is where the code is going.
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The pnpm version comes from `packageManager`, so it is the one the lockfile was made with.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      # The root's own TypeScript (the e2e config and specs) is outside `pnpm -r typecheck`.
+      - run: pnpm typecheck:e2e
+
+  denylist:
+    # No install: the guard is plain Node in `scripts/`, and it reads what git says is tracked.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/denylist.mjs

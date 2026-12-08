@@ -17,6 +17,8 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0010](0010-client-protocol.md)    | The hub ↔ client protocol: requests, replies and following     |
 | [0011](0011-content-hash.md)       | Content hashes are SHA-384, written `sha384-<hex>`             |
 | [0012](0012-test-fakes.md)         | Test fakes: harnesses, an in-process hostd, and isolation      |
+| [0013](0013-ci-guards.md)          | CI guards: GitHub secret scanning, a literal denylist          |
+| [0014](0014-e2e-playwright.md)     | E2E in a Playwright container, as a user with no config        |
 
 New records copy this shape:
 
