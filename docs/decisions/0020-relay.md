@@ -34,13 +34,17 @@ bundle:** `node hostd-<hash>.mjs --relay --id <sessionId> -- …`.
 - **Adoption is reading descriptors.** hostd keeps no session state: `relay.list` reads the directory,
   drops a descriptor whose pid is dead or whose socket refuses, and dials the rest. A hub restart, a
   hostd restart and an upgrade are then the same event.
-- **Signals.** SIGTERM is ignored while the agent lives. Once the agent has ended, SIGTERM unlinks the
-  socket and the descriptor. `relay.stop` is SIGTERM to the agent with SIGKILL after the grace window.
+- **Signals.** SIGTERM is ignored while the agent lives, with one exception: a relay no peer ever
+  attached to exits, because that is the leftovers of a hostd that died between spawning it and
+  connecting, and its agent has no turn anybody is waiting for. Once the agent has ended, SIGTERM
+  unlinks the socket and the descriptor. `relay.stop` is SIGTERM to the agent with SIGKILL after the
+  grace window.
 - **Twelve hours of silence with nobody attached reaps it.** A relay with no connected peer, and no
   frame in either direction, for 12 h stops its agent and exits; the session resumes later through
   `agentSessionId`. It is a leak guard, not a policy about parked sessions: with the hub attached,
   the hub's translator is a client, so it never fires for a session somebody is driving. The relay
-  cannot tell a console from the hub, and must not try to.
+  cannot tell a console from the hub, and must not try to. The window is fixed, not a setting:
+  `STIGMERGY_RELAY_REAP_MS` exists so a test need not wait twelve hours, and is not an operator knob.
 
 ## Consequences
 

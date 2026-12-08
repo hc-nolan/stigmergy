@@ -4,6 +4,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { dataBytes, isBase64, LineSplitter, partBytes, toParts } from "@stigmergy-dev/hostd";
 import {
   type ContentHash,
   MAX_RECORD_BYTES,
@@ -13,7 +14,6 @@ import {
   type SessionId,
 } from "@stigmergy-dev/protocol";
 import { badParams, fromSystemError, HostdFailure } from "./failure.ts";
-import { dataBytes, isBase64, LineSplitter, partBytes, toParts } from "./parts.ts";
 
 export interface RelayOptions {
   sessionId: SessionId;

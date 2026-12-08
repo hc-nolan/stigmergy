@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { watch } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { isBase64, toParts } from "@stigmergy-dev/hostd";
 import {
   type ContentHash,
   contentHash,
@@ -20,7 +21,6 @@ import {
   type Probe,
 } from "@stigmergy-dev/protocol";
 import { badParams, fromSystemError, HostdFailure } from "./failure.ts";
-import { isBase64, toParts } from "./parts.ts";
 
 export interface OpContext {
   signal: AbortSignal;

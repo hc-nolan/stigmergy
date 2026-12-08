@@ -1,5 +1,7 @@
-// Turning bytes into the `data` of raw records (and exec output): UTF-8 text when the bytes are
-// valid UTF-8, base64 when they aren't, and never more than MAX_RECORD_BYTES per part.
+// Bytes into raw records: one part per `dir` at most MAX_RECORD_BYTES long, UTF-8 when the bytes
+// are valid UTF-8 and base64 when they are not. ADR 0009 fixes the shapes; this is the code that
+// produces them, shared by the relay (which writes the log) and the fake host (which must behave
+// identically in a test).
 
 import { MAX_RECORD_BYTES } from "@stigmergy-dev/protocol";
 
