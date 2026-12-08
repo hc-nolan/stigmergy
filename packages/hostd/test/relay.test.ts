@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { resolve } from "node:path";
 import {
   type ContentHash,
@@ -42,15 +43,31 @@ afterEach(async () => {
   await isolation?.cleanup();
 });
 
-function start(env: Record<string, string> = {}): Running {
+function start(env: Record<string, string> = {}, agentArgv: string[] = ["pi"]): Running {
   const sessionId = mintSessionId("test");
-  return startAt(sessionId, relayPaths(sessionId, isolation.env), env);
+  return startAt(sessionId, relayPaths(sessionId, isolation.env), env, agentArgv);
 }
 
-function startAt(sessionId: SessionId, paths: RelayPaths, env: Record<string, string>): Running {
+function startAt(
+  sessionId: SessionId,
+  paths: RelayPaths,
+  env: Record<string, string>,
+  agentArgv: string[] = ["pi"],
+): Running {
   const child = spawn(
     process.execPath,
-    [MAIN, "--relay", "--id", sessionId, "--hostd", HOSTD_HASH, "--cwd", isolation.dir, "--", "pi"],
+    [
+      MAIN,
+      "--relay",
+      "--id",
+      sessionId,
+      "--hostd",
+      HOSTD_HASH,
+      "--cwd",
+      isolation.dir,
+      "--",
+      ...agentArgv,
+    ],
     { cwd: isolation.dir, env: { ...isolation.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
   );
   const relay: Running = { sessionId, child, paths, stderr: "" };
@@ -130,6 +147,27 @@ function outs(chunks: RawChunk[]): string[] {
   return outRecords(chunks).map((record) => record.data);
 }
 
+/** Speak the handshake by hand, for the answers the client refuses to produce. */
+async function rawHello(socketPath: string, versions: number[]): Promise<unknown> {
+  const socket = connect(socketPath);
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("error", reject);
+  });
+  const line = await new Promise<string>((resolve, reject) => {
+    let pending = "";
+    socket.on("data", (chunk: Buffer) => {
+      pending += chunk.toString("utf8");
+      const newline = pending.indexOf("\n");
+      if (newline >= 0) resolve(pending.slice(0, newline));
+    });
+    socket.once("error", reject);
+    socket.write(`${JSON.stringify({ type: "hello", versions })}\n`);
+  });
+  socket.destroy();
+  return JSON.parse(line);
+}
+
 /** Read a finished log the way a reindex would, without a relay to serve it. */
 function readLog(paths: RelayPaths): RawChunk[] {
   const chunks: RawChunk[] = [];
@@ -152,6 +190,7 @@ describe("the relay", () => {
     expect(descriptor).toEqual({
       sessionId: relay.sessionId,
       pid: relay.child.pid,
+      agentPid: expect.any(Number),
       socket: relay.paths.socket,
       protocolVersion: expect.any(Number),
       hostdHash: HOSTD_HASH,
@@ -287,6 +326,71 @@ describe("the relay", () => {
     expect(existsSync(relay.paths.descriptor)).toBe(false);
     const last = readLog(relay.paths).at(-1)?.record;
     expect(last !== undefined && isRawExit(last)).toBe(true);
+  });
+
+  it("resumes an opened log from an offset its relay recorded", async () => {
+    isolation = useIsolation();
+    const relay = start();
+    const client = await attach(relay);
+    await client.input('{"id":"1","type":"prompt","message":"hi"}');
+    const read = collect(client, {
+      follow: true,
+      until: (chunks) => outs(chunks).some((line) => line.includes("Hello world")),
+    });
+    await read.done;
+    client.close();
+
+    // The boundaries lived in the relay's memory. Opening the finished log rebuilds them from the
+    // file, so the offset the hub stored is still a place to resume from.
+    const second = read.chunks[1]?.offset ?? 0;
+    expect(second).toBeGreaterThan(0);
+    const chunks: RawChunk[] = [];
+    const log = RawLog.open(relay.paths.rawLog);
+    log.serve(second, (chunk) => chunks.push(chunk));
+    // An offset that is not a boundary is still refused, even on a log nobody is appending to.
+    expect(() => log.serve(second + 1, () => {})).toThrow(/not the start of a record/);
+    log.close();
+    expect(chunks.map((chunk) => chunk.offset)).toEqual(
+      read.chunks.slice(1).map((chunk) => chunk.offset),
+    );
+  });
+
+  it("reports why the agent could not start, not a closed file", async () => {
+    isolation = useIsolation();
+    const relay = start({}, ["definitely-not-an-agent"]);
+    await waitFor(
+      () => relay.child.exitCode !== null,
+      "the relay to exit",
+      3000,
+      () => `\nstderr:\n${relay.stderr}`,
+    );
+    expect(relay.child.exitCode).toBe(1);
+    expect(relay.stderr).toContain("ENOENT");
+    expect(relay.stderr).not.toContain("EBADF");
+    expect(existsSync(relay.paths.rawLog)).toBe(false);
+  });
+
+  it("refuses input that is not one valid frame", async () => {
+    isolation = useIsolation();
+    const relay = start();
+    const client = await attach(relay);
+    await expect(client.input("not base64!", "base64")).rejects.toMatchObject({
+      code: "bad-params",
+    });
+    await expect(client.input("x".repeat(MAX_RECORD_BYTES + 1))).rejects.toMatchObject({
+      code: "too-large",
+    });
+    await client.input("first part", undefined, true);
+    await expect(client.input("c2Vjb25k", "base64")).rejects.toMatchObject({ code: "bad-params" });
+    client.close();
+  });
+
+  it("refuses a peer that shares no protocol version", async () => {
+    isolation = useIsolation();
+    const relay = start();
+    await waitFor(() => existsSync(relay.paths.socket), "a socket");
+    const answer = await rawHello(relay.paths.socket, [99]);
+    expect(answer).toMatchObject({ type: "refused", error: { code: "unsupported-version" } });
   });
 
   it("never opens a raw log that already exists", async () => {

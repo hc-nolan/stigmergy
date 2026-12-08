@@ -24,6 +24,8 @@ export interface RelayDescriptor {
   sessionId: SessionId;
   /** The relay process. */
   pid: number;
+  /** The agent it holds, while it lives. Absent once the agent has ended. */
+  agentPid?: number;
   /** Absolute, and inside the relay directory. */
   socket: string;
   /** The version of the hostd that started it, which it speaks for as long as it lives. */
@@ -57,9 +59,12 @@ export function readDescriptor(path: string, dir: string): RelayDescriptor | und
 function parseDescriptor(value: unknown, path: string, dir: string): RelayDescriptor | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as Record<string, unknown>;
-  const { sessionId, pid, socket, protocolVersion, hostdHash, startedAt } = candidate;
+  const { sessionId, pid, agentPid, socket, protocolVersion, hostdHash, startedAt } = candidate;
   if (!isSessionId(sessionId)) return undefined;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
+  if (agentPid !== undefined && (typeof agentPid !== "number" || !Number.isInteger(agentPid))) {
+    return undefined;
+  }
   if (typeof socket !== "string" || !isInside(dir, socket)) return undefined;
   if (typeof protocolVersion !== "number" || !Number.isInteger(protocolVersion)) return undefined;
   if (!isContentHash(hostdHash)) return undefined;
@@ -68,7 +73,15 @@ function parseDescriptor(value: unknown, path: string, dir: string): RelayDescri
   // be made to share a log.
   const name = basename(path).replace(/\.json$/, "");
   if (!isRelayName(name) || name !== relayName(sessionId)) return undefined;
-  return { sessionId, pid, socket, protocolVersion, hostdHash, startedAt };
+  return {
+    sessionId,
+    pid,
+    ...(agentPid === undefined ? {} : { agentPid }),
+    socket,
+    protocolVersion,
+    hostdHash,
+    startedAt,
+  };
 }
 
 /** Every valid descriptor in the relay directory. */

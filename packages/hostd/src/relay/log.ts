@@ -22,6 +22,7 @@ export class RawLog {
   /** Every offset a record starts at, plus the end: the only valid `after` values. */
   readonly #boundaries = new Set<number>([0]);
   readonly #listeners = new Set<() => void>();
+  #closed = false;
 
   private constructor(path: string, fd: number, size: number) {
     this.path = path;
@@ -51,9 +52,34 @@ export class RawLog {
   static open(path: string): RawLog {
     try {
       const fd = openSync(path, "r+");
-      return new RawLog(path, fd, fstatSync(fd).size);
+      const log = new RawLog(path, fd, fstatSync(fd).size);
+      // The boundaries lived in the relay's memory. Rebuilding them is what makes a stored
+      // `raw_offset` resumable against a log whose relay has ended (a reindex, a late replay),
+      // so `serve` accepts an offset nobody in this process appended.
+      log.#index();
+      return log;
     } catch (error) {
       throw fromSystemError(error, `open ${path}`);
+    }
+  }
+
+  /** Every offset a complete line starts at, in the file as it stands. */
+  #index(): void {
+    const chunk = Buffer.alloc(64 * 1024);
+    let position = 0;
+    while (position < this.#size) {
+      const read = readSync(
+        this.#fd,
+        chunk,
+        0,
+        Math.min(chunk.length, this.#size - position),
+        position,
+      );
+      if (read <= 0) break;
+      for (let index = 0; index < read; index += 1) {
+        if (chunk[index] === 0x0a) this.#boundaries.add(position + index + 1);
+      }
+      position += read;
     }
   }
 
@@ -140,7 +166,10 @@ export class RawLog {
     return offset;
   }
 
+  /** Idempotent: a failure on the way up may close the log its caller also closes on the way out. */
   close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
     this.#listeners.clear();
     closeSync(this.#fd);
   }

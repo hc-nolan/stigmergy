@@ -60,7 +60,8 @@ export async function runRelay(options: RelayMainOptions): Promise<number | null
       ...(options.stopGraceMs === undefined ? {} : { stopGraceMs: options.stopGraceMs }),
     });
   } catch (error) {
-    raw.close();
+    // AgentRelay.spawn closes the log it was given; closing it again here would replace the real
+    // reason for the failure with EBADF.
     throw error;
   }
   log(`agent started (pid ${agent.info().agentPid ?? "?"}) in ${options.cwd ?? process.cwd()}`);
@@ -84,6 +85,7 @@ export async function runRelay(options: RelayMainOptions): Promise<number | null
   writeDescriptor(paths.descriptor, {
     sessionId: options.sessionId,
     pid: process.pid,
+    ...(agent.info().agentPid === undefined ? {} : { agentPid: agent.info().agentPid }),
     socket: paths.socket,
     protocolVersion,
     hostdHash: options.hostdHash,
