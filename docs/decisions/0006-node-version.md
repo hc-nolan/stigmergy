@@ -1,6 +1,6 @@
 # 0006. Node: 24 and later LTS lines
 
-Status: accepted · 2026-12-07
+Status: accepted · 2026-12-07 · superseded by [0015](0015-node-26-floor.md)
 
 ## Context
 
