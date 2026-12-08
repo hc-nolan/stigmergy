@@ -1,2 +1,27 @@
-// Fake harnesses, a fake hostd and test fixtures.
-export {};
+// @stigmergy-dev/testing: fake harnesses, a fake hostd and test isolation. What the rest of the
+// repo tests against; nothing here ships.
+
+export * from "./fake-claude/index.ts";
+export { HostdCallError, HostdTestClient, type PendingRequest } from "./fake-host/client.ts";
+export { encodeMessage, type HubConnection } from "./fake-host/connection.ts";
+export { FAKE_HOSTD_HASH, FakeHost, type FakeHostOptions } from "./fake-host/host.ts";
+export { FakeRelay } from "./fake-host/relay.ts";
+export * from "./fake-pi/index.ts";
+export {
+  alive,
+  FAKE_BIN,
+  type Isolation,
+  isolate,
+  markedPids,
+  reap,
+  TEST_ID_ENV,
+} from "./isolation.ts";
+export {
+  matches,
+  type Script,
+  type ScriptRule,
+  type ScriptStep,
+  substitute,
+  writeScript,
+} from "./script.ts";
+export { useIsolation } from "./vitest.ts";

@@ -1,6 +1,7 @@
 // The hostd protocol: the hub's only way into a host. hostd's operations are fixed; a harness,
 // forge, tracker or recipe builds on them and never adds one. See docs/decisions/0009.
 
+import type { ContentHash } from "./hash.ts";
 import type { SessionId } from "./session-id.ts";
 
 /**
@@ -90,7 +91,7 @@ export interface RelaySpec {
   cwd: string;
   env?: Record<string, string>;
   /** A companion the relay runs instead of the agent directly, installed earlier by hash. */
-  companion?: { name: string; hash: string };
+  companion?: { name: string; hash: ContentHash };
 }
 
 /** A relay as hostd reports it, read from the descriptor the relay writes beside its log. */
@@ -99,7 +100,7 @@ export interface RelayInfo {
   /** The protocol version of the hostd that spawned it, which it speaks until it ends. */
   protocolVersion: number;
   /** The content hash of the hostd that spawned it. */
-  hostdHash: string;
+  hostdHash: ContentHash;
   /** The relay's own pid. */
   pid: number;
   /** The agent process, while it lives. */
@@ -141,7 +142,7 @@ export interface Inventory {
   os: string;
   arch: string;
   /** hostd's own content hash. */
-  hostdHash: string;
+  hostdHash: ContentHash;
   protocolVersion: number;
   /** Version per probe the hub sent. hostd knows no harness by name. */
   harnesses: Record<string, string | null>;
@@ -215,7 +216,7 @@ export interface HostdOps {
     /** `chunk` is base64 of at most `MAX_CHUNK_BYTES` of the bundle. */
     params: {
       name: string;
-      hash: string;
+      hash: ContentHash;
       index: number;
       last: boolean;
       chunk: string;
@@ -276,7 +277,7 @@ export interface Hello {
 
 /** hostd's answer: the version it picked, or an error if it shares none with the hub. */
 export type HelloReply =
-  | { type: "welcome"; protocolVersion: number; hostdHash: string }
+  | { type: "welcome"; protocolVersion: number; hostdHash: ContentHash }
   | { type: "refused"; error: HostdError };
 
 /** Ids are the hub's own, unique per connection. */

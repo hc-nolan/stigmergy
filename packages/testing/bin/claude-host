@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// The fake claude companion (src/fake-claude/main.ts).
+import "../src/fake-claude/main.ts";
