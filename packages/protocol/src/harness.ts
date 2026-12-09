@@ -57,8 +57,11 @@ export interface TranslatedBatch<S> {
   /** Message ids whose streaming rows these events replace (ADR 0024). */
   coalesce?: readonly string[];
   /**
-   * The raw offset a driver may persist for this chunk. Never inside a frame: when a part has
-   * arrived and its frame has not, this is where that frame started, so a resume re-reads it whole.
+   * The raw offset a driver may persist for this chunk: its checkpoint. Never inside a frame, and
+   * never inside a group of frames whose translation is not finished — a translator holds it at the
+   * start of an open group (a message still streaming) and pins it there, so an adopting driver
+   * drops the events past the checkpoint and translates those frames again rather than resuming a
+   * translator that has lost half its state (ADR 0027).
    */
   safeOffset: number;
 }

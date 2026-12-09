@@ -203,7 +203,7 @@ describe("a turn", () => {
     ]);
   });
 
-  it("adds up the turn's usage across its messages", () => {
+  it("writes usage for each message, so nothing is accumulated across messages", () => {
     const message = (usage: unknown) =>
       record("out", {
         type: "message_end",
@@ -215,7 +215,13 @@ describe("a turn", () => {
       chunk(80, record("out", { type: "agent_settled" })),
     ]);
 
-    expect(lines(events)).toContainEqual({ type: "usage", input: 15, output: 5, costUsd: 0.3 });
+    // A turn's cost is the sum of the usage events in it — a number a client can add up, and one a
+    // rebuilt translator never has to remember (ADR 0027).
+    const usage = lines(events).filter((event) => event.type === "usage");
+    expect(usage).toEqual([
+      { type: "usage", input: 10, output: 2, costUsd: 0.1 },
+      { type: "usage", input: 5, output: 3, costUsd: 0.2 },
+    ]);
   });
 
   it("does not store the agent's echo of the user's message", () => {
