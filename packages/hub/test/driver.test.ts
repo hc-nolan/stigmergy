@@ -18,6 +18,7 @@ import {
   EventLog,
   getSession,
   openDatabase,
+  rewindRawOffset,
   type SessionRecord,
 } from "../src/index.ts";
 
@@ -242,6 +243,29 @@ describe("a driver over a live session", () => {
     expect(commits.events).toEqual([]);
   }, 20_000);
 
+  it("still reads when it is stopped before it is started", async () => {
+    const opened = await spawn();
+    const commits = new Commits();
+    const session = getSession(opened.db, opened.session.id);
+    if (session === undefined) throw new Error("the session row is gone");
+    const driver = new Driver({
+      session,
+      log: opened.log,
+      relay: opened.client,
+      translator: { initial: initialTranslateState, translate },
+      onCommit: commits.onCommit,
+    });
+    drivers.push(driver);
+
+    // A server that tears a driver down before wiring it up must not leave it dead: stopping
+    // something that never ran is a no-op, and a later start reads the log.
+    await driver.stop();
+    void driver.start();
+    await input(opened, { type: "prompt", message: "Hello world" });
+    await commits.until((events) => kinds(events, "permission").length > 0);
+    expect(commits.events.length).toBeGreaterThan(0);
+  }, 20_000);
+
   it("does not commit a chunk that only extends a frame in progress", async () => {
     const opened = await spawn();
     const commits = new Commits();
@@ -259,4 +283,81 @@ describe("a driver over a live session", () => {
     expect(driver.committedOffset).toBe(0);
     expect(opened.log.page({ sessionId: opened.session.id }).events).toEqual([]);
   }, 20_000);
+});
+
+describe("a message that was still streaming when the driver stopped", () => {
+  // A hub that dies mid-message rebuilds its translator from nothing. What it must not do is mint a
+  // new id for the message the deltas already stream into, or leave those deltas orphaned: the
+  // transcript a restart produces has to be the one a reindex from the raw log produces (ADR 0027).
+  const script: Script = {
+    rules: [
+      {
+        match: { type: "prompt" },
+        steps: [
+          { emit: { type: "turn_start" } },
+          { emit: { type: "message_start", message: { role: "assistant", content: [] } } },
+          {
+            emit: {
+              type: "message_update",
+              assistantMessageEvent: { type: "text_delta", delta: "half a sen" },
+            },
+          },
+          // The window a crash lands in: the deltas are committed, the message is not.
+          { delayMs: 400 },
+          {
+            emit: {
+              type: "message_end",
+              message: { role: "assistant", content: [{ type: "text", text: "half a sentence" }] },
+            },
+          },
+          { emit: { type: "agent_settled" } },
+        ],
+      },
+    ],
+  };
+
+  /** The events without the numbers a restart may renumber but must not change. */
+  function payloads(events: StoredEvent[]): SessionEvent[] {
+    return events.map(({ seq: _seq, ...event }) => event as SessionEvent);
+  }
+
+  it("drops the deltas past its checkpoint and derives the same message a reindex does", async () => {
+    const opened = await spawn(script);
+    const commits = new Commits();
+    const driver = drive(opened, commits.onCommit);
+
+    await input(opened, { type: "prompt", message: "stream at me" });
+    await commits.until((events) => kinds(events, "delta").length > 0);
+    const streaming = kinds(commits.events, "delta")[0];
+    if (streaming === undefined) throw new Error("no delta was committed");
+    // The checkpoint sits behind the message those deltas are streaming into.
+    const checkpoint = getSession(opened.db, opened.session.id);
+    expect(checkpoint?.rawSeq).toBeLessThan(streaming.seq);
+
+    // The driver goes away in the middle of the message; the fake pi keeps writing the rest.
+    await driver.stop();
+
+    // A restarted hub: the same row, a translator starting from `initial()`.
+    const resumed = new Commits();
+    drive(opened, resumed.onCommit);
+    await resumed.until((events) => kinds(events, "status").some((e) => e.status === "idle"));
+
+    const whole = opened.log.page({ sessionId: opened.session.id }).events;
+    expect(kinds(whole, "delta")).toHaveLength(0);
+    const messages = kinds(whole, "message").filter((event) => event.role === "assistant");
+    expect(messages).toHaveLength(1);
+    // The message carries the id its deltas carried, so coalescing replaced them rather than
+    // leaving a second, differently-named message behind.
+    expect(messages[0]).toMatchObject({ id: streaming.messageId, text: "half a sentence" });
+
+    // A reindex from nothing: the raw log translated again through the same function.
+    const before = payloads(whole);
+    opened.log.clear(opened.session.id);
+    rewindRawOffset(opened.db, opened.session.id, 0);
+    const reindexed = new Commits();
+    drive(opened, reindexed.onCommit);
+    await reindexed.until((events) => kinds(events, "status").some((e) => e.status === "idle"));
+
+    expect(payloads(opened.log.page({ sessionId: opened.session.id }).events)).toEqual(before);
+  }, 30_000);
 });

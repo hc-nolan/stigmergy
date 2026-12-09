@@ -27,6 +27,11 @@ export interface AdoptOptions {
   registry: HarnessRegistry;
   /** The server's fanout: every batch any of the started drivers commits. */
   onCommit?: CommitListener;
+  /**
+   * The drivers already running, if the caller has any. A session in here is left alone: a second
+   * reader for one raw log would commit the same frames twice (ADR 0025).
+   */
+  existing?: ReadonlyMap<SessionId, Driver>;
 }
 
 /**
@@ -38,6 +43,9 @@ export function adoptSessions(options: AdoptOptions): Map<SessionId, Driver> {
   // Bounded, like every read on the hub's one connection: the session list's own cap, which holds
   // a few hundred rows rather than a scan (ADR 0018).
   for (const session of listSessions(options.db, MAX_LIST)) {
+    // One live process per conversation: a session that already has a driver is not adopted again,
+    // and a reader that exists is not replaced by a second one (ADR 0025).
+    if (options.existing?.has(session.id) === true) continue;
     if (session.status === "exited") continue;
     const harness = options.registry.get(session.harness);
     if (harness === undefined) {

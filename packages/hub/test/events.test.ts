@@ -189,19 +189,39 @@ describe("translating a batch", () => {
     db.close();
   });
 
-  it("refuses a batch whose offset does not move forward", () => {
+  it("refuses a batch whose offset would move backwards", () => {
     const { log, session, db } = fresh();
     log.commit(session.id, [{ event: said("one") }], { rawOffset: 500 });
 
     // A stale read, or a repeat, would append out of raw order and make a reindex mint new numbers.
     expect(() => log.commit(session.id, [{ event: said("two") }], { rawOffset: 400 })).toThrow(
-      /must move forward/,
-    );
-    expect(() => log.commit(session.id, [{ event: said("two") }], { rawOffset: 500 })).toThrow(
-      /must move forward/,
+      /must not move backwards/,
     );
     expect(log.tail(session.id)).toBe(1);
     expect(getSession(db, session.id)?.rawOffset).toBe(500);
+    db.close();
+  });
+
+  it("stores events against a checkpoint that stays put, and truncates back to it", () => {
+    const { log, session, db } = fresh();
+    log.commit(session.id, [{ event: said("the turn starts") }], { rawOffset: 120 });
+    // A message still streaming holds the offset where it started, so the deltas it emits are
+    // stored against a checkpoint a resume will translate again (ADR 0027).
+    log.commit(session.id, [{ event: delta("half", "m120") }], { rawOffset: 120 });
+    log.commit(session.id, [{ event: delta(" a sen", "m120") }], { rawOffset: 120 });
+
+    const row = getSession(db, session.id);
+    expect(row?.rawOffset).toBe(120);
+    // The checkpoint's `seq` is the last one minted before the frames it points at.
+    expect(row?.rawSeq).toBe(1);
+    expect(row?.seqHigh).toBe(3);
+
+    // Adoption drops what the frames from the checkpoint on produced, and nothing before it.
+    expect(log.truncate(session.id, row?.rawSeq ?? 0)).toBe(2);
+    expect(log.page({ sessionId: session.id }).events).toHaveLength(1);
+    // A number a client used as a cursor is not handed out again.
+    expect(log.append(session.id, said("re-derived")).seq).toBe(4);
+    expect(log.tail(session.id)).toBe(4);
     db.close();
   });
 

@@ -16,7 +16,7 @@ import {
 } from "@stigmergy-dev/protocol";
 import { boundedLimit, type Database, transaction } from "./db.ts";
 import { redactEvent } from "./redact.ts";
-import { getSession, type SessionRecord, setRawOffset } from "./sessions.ts";
+import { getSession, type SessionRecord, setCheckpoint, setSeqHigh } from "./sessions.ts";
 
 /** What a client gets when it asks for a page without saying how big. */
 export const DEFAULT_PAGE = 100;
@@ -73,8 +73,9 @@ export class EventLog {
    * One translated batch, atomically: the events a run of raw frames produced, the raw offset they
    * reach, and — when a turn ends in this batch — the message that closes it.
    *
-   * The offset moves in the same transaction as the events, so a crash cannot leave the hub having
-   * stored events it will translate again from an offset that did not move (or the reverse).
+   * The offset, the events and the checkpoint's `seq` are written in one transaction, so a crash
+   * cannot leave the hub having stored events it will translate again from an offset that did not
+   * move (or the reverse).
    */
   commit(
     sessionId: SessionId,
@@ -83,16 +84,19 @@ export class EventLog {
   ): StoredEvent[] {
     return transaction(this.db, () => {
       const session = this.session(sessionId);
-      // Events are appended in raw order or not at all. A batch that does not advance the offset is
-      // a stale or repeated read, and appending it would make `seq` order differ from the log, so a
-      // reindex could not reproduce the same numbers (ADR 0022).
-      if (options.rawOffset !== undefined && options.rawOffset <= session.rawOffset) {
+      // Events are appended in raw order or not at all: the offset never moves backwards. It need
+      // not move at all, though. While a group of frames is half translated — an assistant message
+      // still streaming — the translator holds the checkpoint at the start of that group, and the
+      // deltas it emits meanwhile are stored against it, so a resume re-derives them (ADR 0027).
+      if (options.rawOffset !== undefined && options.rawOffset < session.rawOffset) {
         throw new Error(
-          `raw offset must move forward: ${options.rawOffset} <= ${session.rawOffset}`,
+          `raw offset must not move backwards: ${options.rawOffset} < ${session.rawOffset}`,
         );
       }
-      // One read of the tail for the whole batch: the write lock is held, so nothing else moves it.
-      let seq = this.tail(sessionId);
+      // One read of the high-water mark for the whole batch: the write lock is held, so nothing
+      // else moves it. It is not the table's tail, because a truncated tail must leave a hole
+      // rather than hand a number a client has already used as a cursor back out (ADR 0022).
+      let seq = Math.max(session.seqHigh, this.tail(sessionId));
       let stored = entries.map((entry) => {
         seq += 1;
         return this.insert(sessionId, entry.event, entry.ts ?? this.now(), seq);
@@ -109,7 +113,19 @@ export class EventLog {
             !coalesce.includes(event.messageId),
         );
       }
-      if (options.rawOffset !== undefined) setRawOffset(this.db, sessionId, options.rawOffset);
+      if (options.rawOffset === undefined) {
+        // An event the hub wrote itself — a notice, a card, a prompt echo — is not the translation
+        // of a frame, so it moves nothing but the high-water mark.
+        setSeqHigh(this.db, sessionId, seq);
+      } else if (options.rawOffset > session.rawOffset) {
+        // The checkpoint moved, so everything stored up to here is the translation of the frames
+        // before it: this is the `seq` a later adoption truncates back to (ADR 0027).
+        setCheckpoint(this.db, sessionId, options.rawOffset, seq);
+      } else {
+        // Events stored against a checkpoint that did not move — the deltas of a message still
+        // streaming — are what a resume re-derives, so the checkpoint's `seq` stays where it was.
+        setSeqHigh(this.db, sessionId, seq);
+      }
       return stored;
     });
   }
@@ -132,10 +148,30 @@ export class EventLog {
 
   /**
    * Remove every event of a session, for `reindex`: the raw log on the host is the source, so the
-   * hub translates it again from the start. The search index goes with the rows.
+   * hub translates it again from the start. The search index goes with the rows, and the sequence
+   * is minted from 1 again, exactly as the first index did (ADR 0022).
    */
   clear(sessionId: SessionId): void {
-    this.db.prepare("delete from event where session_id = ?").run(sessionId);
+    transaction(this.db, () => {
+      this.db.prepare("delete from event where session_id = ?").run(sessionId);
+      // A reindex mints from 1 again, exactly as the first index did: translation is a pure
+      // function of the raw log. Truncation, which re-derives a tail, does not reset it (ADR 0027).
+      this.db.prepare("update session set seq_high = 0 where id = ?").run(sessionId);
+    });
+  }
+
+  /**
+   * Drop a session's events after `keepThrough` and return how many went. Adoption does this before
+   * it reads: a translator that is rebuilt from nothing resumes at its checkpoint, and the frames
+   * between that checkpoint and the tail are translated again, so what they produced last time is
+   * dropped rather than kept beside its replacement (ADR 0027).
+   */
+  truncate(sessionId: SessionId, keepThrough: number): number {
+    this.session(sessionId);
+    const result = this.db
+      .prepare("delete from event where session_id = ? and seq > ?")
+      .run(sessionId, keepThrough);
+    return Number(result.changes);
   }
 
   /**

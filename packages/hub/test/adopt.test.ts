@@ -163,6 +163,42 @@ describe("adopting the sessions a hub finds", () => {
     await host.close();
   }, 30_000);
 
+  it("refuses a second driver for a session that already has one", async () => {
+    const opened = open();
+    const host = FakeHost.forIsolation(opened.iso, { stopGraceMs: 200 });
+    const session = createSession(opened.db, { host: "box", harness: "pi", cwd: opened.iso.home });
+    const client = await HostdClient.open(host.connect());
+    await client.call("relay.spawn", {
+      sessionId: session.id,
+      argv: piArgv(),
+      cwd: opened.iso.home,
+    });
+
+    // A reconnect that adopts again without stopping the first drivers: two readers for one raw
+    // log would commit the same frames twice, so the second adoption leaves the session alone.
+    const first = adoptSessions({
+      db: opened.db,
+      log: opened.log,
+      relay: client,
+      registry: new HarnessRegistry(),
+    });
+    adopted.push(first);
+    expect([...first.keys()]).toEqual([session.id]);
+
+    const second = adoptSessions({
+      db: opened.db,
+      log: opened.log,
+      relay: client,
+      registry: new HarnessRegistry(),
+      existing: first,
+    });
+    adopted.push(second);
+    expect([...second.keys()]).toEqual([]);
+
+    client.close();
+    await host.close();
+  }, 20_000);
+
   it("reports a session whose harness this build does not carry, and drives nothing", () => {
     const opened = open();
     const session = createSession(opened.db, { host: "box", harness: "opencode", cwd: "/work" });

@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -59,6 +59,21 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `create trigger event_fts_delete after delete on event begin
        delete from event_fts where rowid = old.rowid;
      end`,
+  ],
+  [
+    // A checkpoint is a pair: the offset in the raw log, and the last `seq` minted from the frames
+    // before it. Translation is not finished at every frame boundary — an assistant message spans
+    // several — so adoption drops the events past that `seq` and reads those frames again rather
+    // than resuming a translator that has lost half its state (ADR 0027).
+    `alter table session add column raw_seq integer not null default 0`,
+    // `seq` is minted from a high-water mark, not from the table's tail: adoption truncates a tail,
+    // and a number a client has already used as a cursor must never be handed out twice (ADR 0022).
+    `alter table session add column seq_high integer not null default 0`,
+    // A file written before this version has no checkpoint pair. Treat its tail as consistent with
+    // the offset it holds: that is exactly the assumption the old code made.
+    `update session set
+       raw_seq = (select coalesce(max(seq), 0) from event where event.session_id = session.id),
+       seq_high = (select coalesce(max(seq), 0) from event where event.session_id = session.id)`,
   ],
 ];
 

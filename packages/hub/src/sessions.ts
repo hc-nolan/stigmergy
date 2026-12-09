@@ -27,6 +27,14 @@ export interface SessionRecord {
    * hub that restarts resumes reading the log from here instead of reindexing the session.
    */
   rawOffset: number;
+  /**
+   * The last `seq` this session had when `rawOffset` became its checkpoint. Adoption drops the
+   * events past it and translates the frames from `rawOffset` again, so a resume reproduces the
+   * events it is about to replace instead of appending a second copy (ADR 0027).
+   */
+  rawSeq: number;
+  /** The highest `seq` ever minted for this session, kept when rows are truncated or coalesced. */
+  seqHigh: number;
 }
 
 export interface NewSession {
@@ -45,9 +53,11 @@ interface SessionRow {
   status: string;
   created_at: number;
   raw_offset: number;
+  raw_seq: number;
+  seq_high: number;
 }
 
-const COLUMNS = "id, host, harness, cwd, status, created_at, raw_offset";
+const COLUMNS = "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high";
 
 function toRecord(row: SessionRow): SessionRecord {
   return {
@@ -58,6 +68,8 @@ function toRecord(row: SessionRow): SessionRecord {
     status: row.status as SessionStatus,
     createdAt: row.created_at,
     rawOffset: row.raw_offset,
+    rawSeq: row.raw_seq,
+    seqHigh: row.seq_high,
   };
 }
 
@@ -75,9 +87,11 @@ export function createSession(
     status: session.status ?? "starting",
     createdAt: now,
     rawOffset: 0,
+    rawSeq: 0,
+    seqHigh: 0,
   };
   db.prepare(
-    "insert into session (id, host, harness, cwd, status, created_at, raw_offset) values (?, ?, ?, ?, ?, ?, ?)",
+    "insert into session (id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     record.id,
     record.host,
@@ -86,6 +100,8 @@ export function createSession(
     record.status,
     record.createdAt,
     record.rawOffset,
+    record.rawSeq,
+    record.seqHigh,
   );
   return record;
 }
@@ -123,6 +139,40 @@ export function setRawOffset(db: Database, id: SessionId, offset: number): void 
   if (result.changes === 0) throw new Error(`no such session: ${id}`);
 }
 
+/**
+ * Move the checkpoint: the offset a driver may resume at, and the last `seq` the frames before it
+ * produced. They move together or not at all, because adoption truncates the log to the second and
+ * reads from the first (ADR 0027).
+ */
+export function setCheckpoint(db: Database, id: SessionId, offset: number, seq: number): void {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new TypeError(`raw offset must be a non-negative integer: ${offset}`);
+  }
+  if (!Number.isSafeInteger(seq) || seq < 0) {
+    throw new TypeError(`a checkpoint's seq must be a non-negative integer: ${seq}`);
+  }
+  const result = db
+    .prepare(
+      "update session set raw_offset = max(raw_offset, ?), raw_seq = ?, seq_high = max(seq_high, ?) where id = ?",
+    )
+    .run(offset, seq, seq, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/**
+ * Raise a session's high-water mark without moving its checkpoint: an event the hub wrote itself,
+ * or one a batch tacked on after the frames it came from (ADR 0022).
+ */
+export function setSeqHigh(db: Database, id: SessionId, seq: number): void {
+  if (!Number.isSafeInteger(seq) || seq < 0) {
+    throw new TypeError(`a high-water seq must be a non-negative integer: ${seq}`);
+  }
+  const result = db
+    .prepare("update session set seq_high = max(seq_high, ?) where id = ?")
+    .run(seq, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
 /** Set a session's status. The session row is live state: it is broadcast, never written as an event. */
 export function setSessionStatus(db: Database, id: SessionId, status: SessionStatus): void {
   const result = db.prepare("update session set status = ? where id = ?").run(status, id);
@@ -138,6 +188,10 @@ export function rewindRawOffset(db: Database, id: SessionId, offset = 0): void {
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new TypeError(`raw offset must be a non-negative integer: ${offset}`);
   }
-  const result = db.prepare("update session set raw_offset = ? where id = ?").run(offset, id);
+  // The checkpoint pair goes back together: nothing is stored from `offset` on, so nothing in the
+  // log may be treated as translation of it either.
+  const result = db
+    .prepare("update session set raw_offset = ?, raw_seq = 0 where id = ?")
+    .run(offset, id);
   if (result.changes === 0) throw new Error(`no such session: ${id}`);
 }

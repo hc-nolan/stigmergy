@@ -56,6 +56,8 @@ export class Driver {
   #state: unknown;
   /** The last `safeOffset` committed, which the session row holds once it is committed. */
   #committed: number;
+  /** The last `seq` this driver's checkpoint covers, from the session row it started on. */
+  #checkpoint: number;
   #reading: PendingRead | undefined;
   #loop: Promise<void> | undefined;
   #stopped = false;
@@ -69,6 +71,7 @@ export class Driver {
     this.#onCommit = options.onCommit;
     this.#state = options.translator.initial();
     this.#committed = options.session.rawOffset;
+    this.#checkpoint = options.session.rawSeq;
   }
 
   /** Where this driver has translated up to: also the session row's `raw_offset`. */
@@ -88,27 +91,34 @@ export class Driver {
    * Read, translate and commit until the stream ends or `stop()`. One loop, no read-ahead: each
    * chunk is committed before the next is awaited (ADR 0025). The promise resolves when the loop
    * ends, whatever ended it; `failure` says whether that was a fault.
+   *
+   * Before the first read it drops the events this driver is about to produce again. A checkpoint
+   * is a pair — an offset and a `seq` — because translation is not finished at every frame boundary:
+   * a message still streaming holds the offset at the frame it started on, and the deltas stored
+   * past it are re-derived, not doubled (ADR 0027).
    */
   start(): Promise<void> {
     if (this.#loop !== undefined) {
       throw new Error(`the driver for ${this.sessionId} is already started`);
     }
+    this.#log.truncate(this.sessionId, this.#checkpoint);
     this.#loop = this.#read();
     return this.#loop;
   }
 
   /**
-   * Stop the loop, cancelling the read in flight, and wait for it to end. Idempotent: a second
-   * call, or one before `start()`, does nothing.
+   * Stop the loop, cancelling the read in flight, and wait for it to end. Idempotent, and a stop
+   * before a start is simply a no-op: it must not leave a driver that never reads.
    */
   stop(): Promise<void> {
+    if (this.#loop === undefined) return Promise.resolve();
     this.#stopped = true;
     try {
       this.#reading?.cancel();
     } catch {
       // The connection is already gone, so the read ended with it; there is nothing to cancel.
     }
-    return this.#loop ?? Promise.resolve();
+    return this.#loop;
   }
 
   async #read(): Promise<void> {
@@ -133,13 +143,21 @@ export class Driver {
     }
   }
 
-  /** One raw chunk: translate it, and commit the batch if it moved the offset. */
+  /** One raw chunk: translate it, and commit the batch if it produced anything to store. */
   #commit(chunk: RawChunk): void {
     const translation = this.#translator.translate(this.#state, chunk);
     this.#state = translation.state;
     // A chunk that only extends a frame still in progress advances nothing, so its translation is
-    // held in memory, not committed: the offset is a frame boundary or it does not move.
-    if (translation.safeOffset <= this.#committed) return;
+    // held in memory, not committed: the offset is a frame boundary or it does not move. A chunk can
+    // carry events while the offset holds — a message streaming — and those are committed against
+    // the checkpoint the message started at, so a resume replaces them (ADR 0027).
+    const produced = translation.events.length > 0 || (translation.coalesce?.length ?? 0) > 0;
+    if (!produced && translation.safeOffset <= this.#committed) return;
+    if (translation.safeOffset < this.#committed) {
+      throw new Error(
+        `the ${this.sessionId} translator moved its checkpoint backwards: ${translation.safeOffset} < ${this.#committed}`,
+      );
+    }
     // A `TranslatedEvent` is an `EventEntry`: the `ts` its frame carried goes straight through.
     const stored = this.#log.commit(this.sessionId, translation.events, {
       ...(translation.coalesce === undefined ? {} : { coalesce: translation.coalesce }),
