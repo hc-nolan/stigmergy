@@ -73,14 +73,12 @@ export class HubClient {
   }
 
   /**
-   * The token a `hello` must present: a `?token=` carried in the link when the hub is reached over
-   * the network, otherwise the loopback-only `/token` the server hands a browser it just served.
-   * The server refuses `/token` to non-loopback peers (server.ts), so a browser on another host has
-   * no other way to learn it.
+   * The token a `hello` must present, from the loopback-only `/token` the hub answers for the page
+   * it just served (server.ts). It is never taken from the page's URL: a token in a link lives on
+   * in the address bar, the browser's history and every proxy in front of the hub. A hub reached
+   * over the network has no way to learn it — that waits for the M3 allowlist.
    */
   async #token(): Promise<string> {
-    const given = new URLSearchParams(location.search).get("token");
-    if (given !== null) return given.trim();
     const response = await fetch("/token");
     if (!response.ok) {
       throw new Error(`the hub answered ${response.status} instead of its token`);
