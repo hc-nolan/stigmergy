@@ -23,6 +23,7 @@ import {
   HarnessRegistry,
   type HubServer,
   inputParts,
+  listQueue,
   MAX_PAGE,
   openDatabase,
   type SessionRecord,
@@ -700,6 +701,111 @@ describe("the idle sweep", () => {
       kinds(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events, "message")
         .length,
     ).toBeGreaterThan(0);
+  }, 30_000);
+});
+
+describe("the queue's failure paths", () => {
+  it("sends one message per settle, and keeps the rest waiting", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    for (const [index, text] of ["first", "second"].entries()) {
+      wire.send({
+        type: "command",
+        id: 10 + index,
+        sessionId: opened.session.id,
+        command: { type: "prompt", text },
+      });
+      await wire.until((frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 10 + index),
+      );
+    }
+    expect(
+      wire
+        .of("queue")
+        .at(-1)
+        ?.items.map((item) => item.text),
+    ).toEqual(["first", "second"]);
+
+    // The turn settles: exactly one goes down, and the other is still the hub's.
+    wire.send({
+      type: "command",
+      id: 20,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    const users = () =>
+      kinds(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events, "message")
+        .filter((event) => event.role === "user")
+        .map((event) => event.text);
+    await untilLogged(opened, () => users().includes("first"));
+    expect(users()).not.toContain("second");
+    expect(
+      wire
+        .of("queue")
+        .at(-1)
+        ?.items.map((item) => item.text),
+    ).toEqual(["second"]);
+  }, 30_000);
+
+  it("puts a message back when the write to the agent fails", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "keep me" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const item = wire.of("queue").at(-1)?.items[0];
+
+    // hostd is gone, so the write cannot land at all: the hub tells the client it failed, and the
+    // words are back where they were rather than being taken by a send that never happened.
+    opened.client.close();
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "queueSteer", id: item?.id as string },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 4));
+    expect(wire.of("error").at(-1)?.error.code).toBe("failed");
+    expect(listQueue(opened.db, opened.session.id).map((queued) => queued.text)).toEqual([
+      "keep me",
+    ]);
+  }, 30_000);
+
+  it("puts a message back when the agent refuses it, rather than swallowing it", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "keep me" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    // The relay is gone, so nothing can take the message: it stays in the queue, and the session
+    // says once that it ended with words still waiting rather than dropping them.
+    await opened.client.call("relay.stop", { sessionId: opened.session.id });
+    await untilTrue(() => getSession(opened.db, opened.session.id)?.status === "exited");
+    await untilTrue(
+      () =>
+        kinds(
+          opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+          "notice",
+        ).filter((notice) => notice.message.includes("still waiting")).length === 1,
+    );
+    expect(listQueue(opened.db, opened.session.id).map((queued) => queued.text)).toEqual([
+      "keep me",
+    ]);
   }, 30_000);
 });
 

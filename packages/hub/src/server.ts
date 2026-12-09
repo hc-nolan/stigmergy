@@ -206,6 +206,13 @@ class Hub implements HubServer {
    * answer yet. A session with one is never idle-closed (ADR 0029), and the desk will read this.
    */
   readonly #pendingCards = new Map<SessionId, Set<string>>();
+  /**
+   * Sessions with a drain in flight. The row's status only becomes `running` once the agent says
+   * so, so two settles arriving in that gap would otherwise send two messages as one (ADR 0029).
+   */
+  readonly #flushing = new Set<SessionId>();
+  /** Sessions already told that they ended with messages waiting, so the notice is said once. */
+  readonly #stranded = new Set<SessionId>();
   /** Minutes of quiet before an idle agent is stopped; `0` never is. */
   readonly #idleCloseMinutes: number;
   /** The sweep's timer, when it runs. */
@@ -306,6 +313,7 @@ class Hub implements HubServer {
     this.#connections.clear();
     this.#followers.clear();
     this.#pendingCards.clear();
+    this.#stranded.clear();
     const drivers = [...this.#drivers.values()];
     this.#drivers.clear();
     await Promise.all(drivers.map((driver) => driver.stop()));
@@ -756,7 +764,9 @@ class Hub implements HubServer {
     if (settled && !watched) setUnread(this.#db, sessionId, true);
     this.#broadcastSession(sessionId);
     // The turn is over, so the next queued message goes down now rather than when someone looks.
-    if (ended === "idle") void this.#drain(sessionId);
+    // On `error` and `exited` the send is still attempted: the process may be there, and the
+    // restore path is what makes a relay that is not harmless rather than lossy.
+    void this.#drain(sessionId);
   }
 
   /** One committed batch to one follower: every event it does not have, in `seq` order. */
@@ -930,7 +940,19 @@ class Hub implements HubServer {
           );
           return true;
         }
-        await this.#write(session.id, frames);
+        try {
+          await this.#write(session.id, frames);
+        } catch (error) {
+          // The agent took nothing, so the words go back where they were: the operator typed them
+          // once, and losing them here is the one failure that is not recoverable from the log.
+          restoreQueued(this.#db, session.id, item);
+          this.#broadcastQueue(session.id);
+          this.#send(
+            connection,
+            errorFrame(id, "failed", `the agent refused it: ${String(error)}`),
+          );
+          return true;
+        }
         touchSession(this.#db, session.id);
         this.#send(connection, { type: "ok", id });
         return true;
@@ -946,8 +968,36 @@ class Hub implements HubServer {
    * says it is running, and a second settle that arrives before it would otherwise send two.
    */
   async #drain(sessionId: SessionId): Promise<void> {
+    // One drain at a time per session: a second settle before the agent has said `running` must
+    // not take the next message as well and send two as one.
+    if (this.#flushing.has(sessionId)) return;
+    this.#flushing.add(sessionId);
+    try {
+      await this.#drainOne(sessionId);
+    } finally {
+      this.#flushing.delete(sessionId);
+    }
+  }
+
+  async #drainOne(sessionId: SessionId): Promise<void> {
     const session = getSession(this.#db, sessionId);
-    if (session === undefined || session.status !== "idle") return;
+    if (session === undefined) return;
+    // A turn in flight is what the queue waits for. An agent that errored a turn may still be
+    // there, so `error` is tried and the restore path covers a relay that is not. `exited` is not
+    // tried at all: the process is gone by definition, and a write it never reads would take the
+    // words with it. That case leaves the queue and says so once.
+    if (session.status === "running" || session.status === "starting") return;
+    if (session.status === "exited") {
+      if (!this.#stranded.has(sessionId) && headOfQueue(this.#db, sessionId) !== undefined) {
+        this.#stranded.add(sessionId);
+        this.#log.append(sessionId, {
+          type: "notice",
+          level: "warning",
+          message: "the session ended with messages still waiting; they are in its queue",
+        });
+      }
+      return;
+    }
     const harness = this.#registry.get(session.harness);
     if (harness === undefined) return;
     const head = headOfQueue(this.#db, sessionId);
