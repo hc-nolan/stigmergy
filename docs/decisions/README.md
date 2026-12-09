@@ -29,6 +29,8 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0022](0022-seq-is-a-cursor.md)        | `seq` is a cursor, not a count: coalescing leaves gaps               |
 | [0023](0023-pi-translator.md)          | The pi translator: raw frames into events                            |
 | [0024](0024-coalesce-per-message.md)   | The pi translator's boundaries are the ones pi names                 |
+| [0025](0025-driver-adoption.md)       | The hub's driver and adoption: translating a relay into the event log |
+| [0026](0026-hub-program-and-spawn.md) | The hub is a program, and the client can spawn a session              |
 | [0027](0027-a-checkpoint-is-a-pair.md) | A checkpoint is a pair: the raw offset and the last `seq`            |
 
 New records copy this shape:
