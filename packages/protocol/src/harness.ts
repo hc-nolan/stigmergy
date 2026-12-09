@@ -1,0 +1,106 @@
+// The harness slot's contract: what the hub asks of a harness, and what a harness answers
+// (docs/architecture.md § Harness).
+//
+// Everything here is protocol vocabulary. A harness's own types — its frames, its translator's
+// state — never appear, which is what lets the hub hold a `Map<HarnessName, Harness>` and the client
+// keep knowing nothing about any one harness.
+
+import type { Capability } from "./capability.ts";
+import type { ClientCommand } from "./client.ts";
+import type { SessionEvent } from "./events.ts";
+import type { Inventory, Probe, RawChunk, RelaySpec } from "./hostd.ts";
+import type { HarnessName, SessionInfo } from "./session.ts";
+import type { SessionId } from "./session-id.ts";
+
+/** What a harness asks hostd to run for a new session. */
+export interface SpawnRequest {
+  sessionId: SessionId;
+  cwd: string;
+  /** The model to start on, named the way this harness names models. Absent: its default. */
+  model?: string;
+  /** The permission mode to start in, from this harness's own list. */
+  mode?: string;
+  /** A stored agent session to resume. */
+  resume?: string;
+  /** With `resume`: start a new agent session branched from that one. */
+  fork?: boolean;
+  /** The command a terminal session runs. Only a `pty` harness reads it. */
+  command?: string;
+}
+
+/**
+ * Something put in the agent's context as it spawns: the memory index, a standing instruction. The
+ * hub decides what it says; the harness decides how it gets in, because only it knows its channels.
+ */
+export interface Injection {
+  text: string;
+}
+
+export interface SpawnContext {
+  /** What the host reported, so a harness can pick flags or refuse a version it cannot drive. */
+  inventory: Inventory;
+  /** The memory block for this session (docs/architecture.md § Memory). */
+  memory: Injection;
+}
+
+/** One translated event, with the time its frame carried. That `ts` is what the hub stores. */
+export interface TranslatedEvent {
+  event: SessionEvent;
+  ts: number;
+}
+
+/** One chunk's worth of translation: what it produced, and where translation may restart. */
+export interface TranslatedBatch<S> {
+  /** Where the next chunk starts from. In memory only: a restart replays the frames (ADR 0023 §5). */
+  state: S;
+  events: readonly TranslatedEvent[];
+  /** Message ids whose streaming rows these events replace (ADR 0024). */
+  coalesce?: readonly string[];
+  /**
+   * The raw offset a driver may persist for this chunk. Never inside a frame: when a part has
+   * arrived and its frame has not, this is where that frame started, so a resume re-reads it whole.
+   */
+  safeOffset: number;
+}
+
+/**
+ * A harness's translator, a pure function of the raw log (ADR 0023). `S` is that harness's own
+ * state: the hub keeps one instance in memory per session, drives it, and never looks inside — the
+ * state is rebuilt by replaying frames, never stored (ADR 0023 §5).
+ */
+export interface HarnessTranslator<S> {
+  initial(): S;
+  translate(state: S, chunk: RawChunk): TranslatedBatch<S>;
+}
+
+/** One frame for `relay.input`, which the hub logs before the agent reads it. */
+export interface CommandFrame {
+  /** A plain JSON value: the harness's own rpc frame, serialized by the caller. */
+  frame: unknown;
+}
+
+/** The harness has nothing to carry this command: reported, not answerable. */
+export interface Unsupported {
+  unsupported: true;
+}
+
+/** What a harness makes of a client command: the frames it becomes, or an honest refusal. */
+export type CommandFrames = CommandFrame[] | Unsupported;
+
+/** A harness: what it can do, how it starts, and how its frames become events. */
+export interface Harness {
+  name: HarnessName;
+  /** Drives which controls a client shows, and nothing else. */
+  capabilities: readonly Capability[];
+  /** The argv hostd's `inventory` runs to learn this harness's version, e.g. `["pi", "--version"]`. */
+  probe: Probe;
+  detect(inv: Inventory): { installed: boolean; version?: string };
+  /** The relay hostd spawns for a session. */
+  spawn(req: SpawnRequest, ctx: SpawnContext): RelaySpec;
+  /** A fresh translator, with its state at the start of a log. */
+  translator(): HarnessTranslator<unknown>;
+  /** The frames that carry a command, or `unsupported` when this harness has no channel for it. */
+  command(cmd: ClientCommand, session: SessionInfo): CommandFrames;
+  /** The standing memory instruction, in the way this harness can take it. */
+  memoryPrompt(ctx: SpawnContext): Injection;
+}

@@ -4,6 +4,7 @@
 export * from "./capability.ts";
 export * from "./client.ts";
 export * from "./events.ts";
+export * from "./harness.ts";
 export * from "./hash.ts";
 export * from "./hostd.ts";
 export * from "./relay.ts";

@@ -15,6 +15,7 @@ import {
   type SubagentInfo,
   summarizeArgs,
   type TodoItem,
+  type TranslatedEvent,
 } from "@stigmergy-dev/protocol";
 import {
   EMPTY_FRAMES,
@@ -25,11 +26,7 @@ import {
   waitingOffset,
 } from "./frames.ts";
 
-/** One event with the time its frame carried, which is what the hub stores as `ts`. */
-export interface TranslatedEvent {
-  event: SessionEvent;
-  ts: number;
-}
+export type { TranslatedEvent };
 
 export interface TranslateState {
   /** The frame in progress, per direction. Nothing else about the agent is remembered. */
