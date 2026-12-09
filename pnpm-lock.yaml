@@ -85,6 +85,9 @@ importers:
       '@stigmergy-dev/harness-pi':
         specifier: workspace:*
         version: link:../harnesses/pi
+      '@stigmergy-dev/hostd':
+        specifier: workspace:*
+        version: link:../hostd
       '@stigmergy-dev/protocol':
         specifier: workspace:*
         version: link:../protocol

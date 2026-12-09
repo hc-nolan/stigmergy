@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync as mkdir, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import {
   type ContentHash,
@@ -453,6 +454,31 @@ describe("hostd", () => {
     hostd.child.kill("SIGTERM");
     await new Promise((done) => hostd.child.once("exit", done));
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("fails a dial that connects and never answers, instead of waiting forever", async () => {
+    // What a stale descriptor looks like when another process holds its port: the TCP connect
+    // succeeds, the hello is never answered, and without a deadline nothing would ever move.
+    const accepted: Socket[] = [];
+    const silent = createServer((socket) => {
+      accepted.push(socket);
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((done) => silent.listen(0, "127.0.0.1", done));
+    const { port } = silent.address() as AddressInfo;
+    try {
+      await expect(
+        HostdClient.connect(`tcp://127.0.0.1:${port}`, "an-isolated-hostd-token", {
+          timeoutMs: 200,
+        }),
+      ).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("handshake") });
+      // It got past the connect and failed on the hello: the one deadline covers both halves.
+      expect(accepted).toHaveLength(1);
+    } finally {
+      // The dial dropping its end leaves this one open, which `close` would wait on.
+      for (const socket of accepted) socket.destroy();
+      await new Promise<void>((done) => silent.close(() => done()));
+    }
   });
 });
 

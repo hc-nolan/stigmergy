@@ -12,6 +12,7 @@ import {
   type HostdToHub,
   supportedProtocolVersions,
 } from "@stigmergy-dev/protocol";
+import { HostdFailure } from "../failure.ts";
 import { type HubConnection, Queue, wireConnection } from "./connection.ts";
 
 /** A request hostd answered with an error. */
@@ -22,6 +23,19 @@ export class HostdCallError extends Error {
     super(`${error.code}: ${error.message}`);
     this.code = error.code;
   }
+}
+
+/** How a dial is made: what it offers, what it presents, and how long it may take. */
+export interface DialOptions {
+  /** The protocol versions to offer. Default: every version this build speaks. */
+  versions?: number[];
+  /** The token the `hello` presents; hostd is a shell with a socket, so this is the whole of it. */
+  token?: string;
+  /**
+   * One deadline for the whole dial — the TCP connect and the hello reply together. Absent, the
+   * dial waits as long as the peer does, which only a connection that already exists can afford.
+   */
+  timeoutMs?: number;
 }
 
 export interface PendingRequest<Op extends HostdOp> {
@@ -67,30 +81,47 @@ export class HostdClient {
     return this.#welcome?.protocolVersion;
   }
 
-  /** Dial `host:port` (hostd's `url`), authenticate, and fail unless hostd welcomed us. */
+  /**
+   * Dial `host:port` (hostd's `url`), authenticate, and fail unless hostd welcomed us. A dial
+   * carries one deadline over both halves: a peer that accepts the connection and then never
+   * answers the hello must fail the dial, not hold the caller forever.
+   */
   static async connect(
     url: string,
     token: string,
-    versions: number[] = supportedProtocolVersions(),
+    options: DialOptions = {},
   ): Promise<HostdClient> {
     const { hostname, port } = new URL(url.includes("://") ? url : `tcp://${url}`);
+    const deadline = options.timeoutMs === undefined ? undefined : Date.now() + options.timeoutMs;
     const socket = connect({ host: hostname, port: Number(port) });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", resolve);
-      socket.once("error", reject);
-    });
+    await bounded(
+      new Promise<void>((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("error", reject);
+      }),
+      left(deadline),
+      (ms) => `${url} did not accept a connection within ${ms} ms`,
+      () => socket.destroy(),
+    );
     socket.off("error", () => {});
-    return HostdClient.open(wireConnection(socket), versions, token);
+    // What the connect did not spend is what the handshake has: one deadline over both halves.
+    const remaining = left(deadline);
+    return HostdClient.open(wireConnection(socket), {
+      ...(options.versions === undefined ? {} : { versions: options.versions }),
+      token,
+      ...(remaining === undefined ? {} : { timeoutMs: remaining }),
+    });
   }
 
   /** Connect over a connection that already exists, and fail unless hostd welcomed us. */
-  static async open(
-    connection: HubConnection,
-    versions?: number[],
-    token?: string,
-  ): Promise<HostdClient> {
-    const client = new HostdClient(connection, versions, token);
-    const reply = await client.reply;
+  static async open(connection: HubConnection, options: DialOptions = {}): Promise<HostdClient> {
+    const client = new HostdClient(connection, options.versions, options.token);
+    const reply = await bounded(
+      client.reply,
+      options.timeoutMs,
+      (ms) => `hostd did not complete the handshake within ${ms} ms`,
+      () => connection.close(),
+    );
     if (reply.type !== "welcome") throw new HostdCallError(reply.error);
     client.#welcome = reply;
     return client;
@@ -165,4 +196,39 @@ export class HostdClient {
     if (message.type === "result") request.resolve(message.result);
     else request.reject(new HostdCallError(message.error));
   }
+}
+
+/** What is left of a deadline, or `undefined` when there is none. */
+function left(deadline: number | undefined): number | undefined {
+  return deadline === undefined ? undefined : Math.max(0, deadline - Date.now());
+}
+
+/**
+ * `promise`, or a `failed` refusal when `timeoutMs` passes first. The timer is always cleared, so
+ * a dial that succeeded leaves no handle behind, and `onTimeout` runs before the refusal for
+ * whatever the attempt still has to let go of.
+ */
+function bounded<T>(
+  promise: Promise<T>,
+  timeoutMs: number | undefined,
+  what: (ms: number) => string,
+  onTimeout: () => void,
+): Promise<T> {
+  if (timeoutMs === undefined) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      onTimeout();
+      reject(new HostdFailure("failed", what(timeoutMs)));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }

@@ -52,19 +52,30 @@ export function adoptSessions(options: AdoptOptions): Map<SessionId, Driver> {
       report(options, session);
       continue;
     }
-    const driver = new Driver({
-      session,
-      log: options.log,
-      relay: options.relay,
-      translator: harness.translator(),
-      ...(options.onCommit === undefined ? {} : { onCommit: options.onCommit }),
-    });
-    drivers.set(session.id, driver);
-    // The loop reports its own end through `start()`'s promise, which never rejects; a fault is on
-    // `driver.failure` for the server to re-adopt on.
-    void driver.start();
+    drivers.set(session.id, startDriver({ ...options, session }));
   }
   return drivers;
+}
+
+/**
+ * One driver for one session, started in the background. A spawn shares this with adoption, so the
+ * construction of a driver stays in one place. The driver's loop reports its own end through
+ * `start()`'s promise, which never rejects; a fault is on `driver.failure` (ADR 0025).
+ */
+export function startDriver(options: AdoptOptions & { session: SessionRecord }): Driver {
+  const harness = options.registry.get(options.session.harness);
+  if (harness === undefined) {
+    throw new Error(`this hub has no harness named ${JSON.stringify(options.session.harness)}`);
+  }
+  const driver = new Driver({
+    session: options.session,
+    log: options.log,
+    relay: options.relay,
+    translator: harness.translator(),
+    ...(options.onCommit === undefined ? {} : { onCommit: options.onCommit }),
+  });
+  void driver.start();
+  return driver;
 }
 
 /**

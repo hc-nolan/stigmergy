@@ -25,6 +25,11 @@ export class HarnessRegistry {
     return this.#harnesses.get(name);
   }
 
+  /** Every harness this hub carries, in name order, for inventory and the client's list. */
+  harnesses(): Harness[] {
+    return [...this.#harnesses.values()].sort((left, right) => left.name.localeCompare(right.name));
+  }
+
   /** Every name this hub knows, for a diagnostic that has to say what it could have meant. */
   names(): HarnessName[] {
     return [...this.#harnesses.keys()].sort();

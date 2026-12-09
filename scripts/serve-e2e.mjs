@@ -108,8 +108,10 @@ const hub = await createHubServer({
   log,
   host: hostd,
   registry,
+  hostName: SEED_HOST,
   token: TOKEN,
   webRoot: WEB_ROOT,
+  bind: process.env.BIND ?? "127.0.0.1",
   port: PORT,
 });
 

@@ -1,7 +1,8 @@
 // Between the hub and its clients.
 
+import type { Capability } from "./capability.ts";
 import type { StoredEvent } from "./events.ts";
-import type { SessionInfo } from "./session.ts";
+import type { HarnessName, SessionInfo } from "./session.ts";
 import type { SessionId } from "./session-id.ts";
 import type { ImageAttachment, QuestionAnswer, QueuedMessage } from "./shapes.ts";
 
@@ -61,6 +62,16 @@ export interface EventPage {
 
 // Envelope ----------------------------------------------------------------------------------
 
+/** One harness the host can run, as the client sees it before it picks one to spawn. */
+export interface HarnessInfo {
+  name: HarnessName;
+  capabilities: readonly Capability[];
+  /** hostd's probe found it, so a spawn asking for it may succeed. */
+  installed: boolean;
+  /** The version hostd's probe reported. Absent when not installed. */
+  version?: string;
+}
+
 /**
  * What a client sends the hub. `id` is the client's own, unique per connection, and the hub
  * answers each message with exactly one reply carrying it. See docs/decisions/0010.
@@ -79,7 +90,18 @@ export type ClientMessage =
    * again replaces the earlier follow.
    */
   | { type: "follow"; id: number; sessionId: SessionId; after: number }
-  | { type: "unfollow"; id: number; sessionId: SessionId };
+  | { type: "unfollow"; id: number; sessionId: SessionId }
+  /** Start a new session. M1 carries the harness and a cwd; the rest is accepted but may be refused. */
+  | {
+      type: "spawn";
+      id: number;
+      harness: HarnessName;
+      cwd: string;
+      model?: string;
+      mode?: string;
+      resume?: string;
+      fork?: boolean;
+    };
 
 export type ClientErrorCode =
   | "unauthorized"
@@ -97,6 +119,7 @@ export interface ClientError {
 export type ClientReply =
   | { type: "ok"; id: number }
   | { type: "page"; id: number; page: EventPage }
+  | { type: "spawned"; id: number; sessionId: SessionId }
   | { type: "error"; id: number; error: ClientError };
 
 /** What the hub sends a client: replies, and frames. Only `event` is part of a transcript. */
@@ -106,6 +129,8 @@ export type HubFrame =
   | { type: "event"; sessionId: SessionId; event: StoredEvent }
   /** The session's row, whole. Live state: broadcast on change, never stored. */
   | { type: "session"; session: SessionInfo }
+  /** The harnesses this hub may spawn, from hostd's inventory. Sent after `hello`. */
+  | { type: "harnesses"; items: HarnessInfo[] }
   /** The whole queue, not a delta, so a client never reconciles an edit. Never stored. */
   | { type: "queue"; sessionId: SessionId; items: QueuedMessage[] }
   /** Show this on the device. About an event, not part of the transcript. */

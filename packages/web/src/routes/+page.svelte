@@ -1,7 +1,7 @@
 <script lang="ts">
 // The one page. It holds the client, and it lays the session list and the open session out for a
 // phone first: one pane at a time, and both panes from a desk's width up.
-import type { Capability, ClientCommand } from "@stigmergy-dev/protocol";
+import type { Capability, ClientCommand, HarnessName } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
 import Composer from "../lib/Composer.svelte";
 import { HubClient } from "../lib/hub.svelte.ts";
@@ -46,6 +46,11 @@ async function prompt(text: string): Promise<boolean> {
   if (sessionId === undefined) return false;
   return hub.command(sessionId, { type: "prompt", text });
 }
+
+async function spawn(harness: HarnessName, cwd: string): Promise<void> {
+  const sessionId = await hub.spawn(harness, cwd);
+  await hub.open(sessionId);
+}
 </script>
 
 <svelte:head>
@@ -63,7 +68,9 @@ async function prompt(text: string): Promise<boolean> {
     <SessionList
       sessions={hub.sessions}
       opened={hub.opened}
+      harnesses={hub.harnesses}
       onopen={(sessionId) => void hub.open(sessionId)}
+      onspawn={spawn}
     />
   </div>
 

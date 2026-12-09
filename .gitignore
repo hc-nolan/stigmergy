@@ -11,3 +11,6 @@ playwright-report/
 !.env.example
 .claude/settings.local.json
 .pnpm-store/
+# Local agent scratch: the artifact viewer and the Playwright MCP's working state.
+.pi/
+.playwright-mcp/

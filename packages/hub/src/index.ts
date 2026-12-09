@@ -9,6 +9,7 @@ export * from "./adopt.ts";
 export * from "./db.ts";
 export * from "./driver.ts";
 export * from "./events.ts";
+export * from "./host.ts";
 export * from "./input.ts";
 export * from "./paths.ts";
 export * from "./redact.ts";
