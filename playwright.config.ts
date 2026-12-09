@@ -1,8 +1,9 @@
 import { defineConfig } from "@playwright/test";
 
-// End-to-end tests drive the built web package in a browser, against the stub hub. They run in a
-// fresh container as a user with no Stigmergy config (ADR 0014), at a phone width and a wide one
-// (ADR 0004), and they never touch a real harness: what a test starts is a fake.
+// End-to-end tests drive the built web package in a browser, against the real hub on a fake host.
+// The webServer command is the hub itself (`scripts/serve-e2e.mjs`), which seeds a transcript before
+// it binds. They run in a fresh container as a user with no Stigmergy config (ADR 0014), at a phone
+// width and a wide one, and they never touch a real harness: what a test starts is a fake.
 //
 // Not part of `pnpm check`: `pnpm test:e2e` runs them, after `pnpm build:web`.
 
@@ -14,6 +15,9 @@ export default defineConfig({
   // A failure here is a real one. Retries would turn a flake into a green run and hide it.
   retries: 0,
   fullyParallel: true,
+  // One hub, one session, one append-only transcript: two browsers typing at the same time would
+  // answer each other's cards and count each other's replies. So the projects take turns.
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI
     ? [["github"], ["html", { open: "never" }]]
@@ -23,7 +27,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "node scripts/serve-stub.mjs",
+    command: "node scripts/serve-e2e.mjs",
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,

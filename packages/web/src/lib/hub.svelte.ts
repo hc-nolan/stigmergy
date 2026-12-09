@@ -1,0 +1,306 @@
+// The client's half of the hub's protocol (ADR 0010): one WebSocket, the sessions the hub
+// streams, and per open session the events this client has read.
+//
+// Nothing here caches the transcript the hub keeps. A session's events are only what this client
+// has paged in, in `seq` order, and everything it lacks is a page it can ask for again. The cursor
+// is a position, not a count: a page reads strictly `seq >` / `seq <`, and a live event is placed
+// by `placeEvent` — applied when newer, skipped when this client already has it. A hole between
+// two `seq`s is legal and must never be treated as a gap (ADR 0022).
+
+import {
+  type ClientCommand,
+  type ClientMessage,
+  type ClientReply,
+  type EventPage,
+  type HubFrame,
+  placeEvent,
+  type SessionId,
+  type SessionInfo,
+  type StoredEvent,
+} from "@stigmergy-dev/protocol";
+import { SvelteMap } from "svelte/reactivity";
+
+/** How many events one page asks for: a screenful or so, so a long transcript pages back. */
+export const PAGE_SIZE = 20;
+
+/** One session's transcript, as far as this client has read it. */
+export class Transcript {
+  events = $state<StoredEvent[]>([]);
+  /** Events exist before the first one held: scrolling up has somewhere to go. */
+  older = $state(false);
+  /** The newest `seq` applied: every arriving event is placed against this. */
+  last = 0;
+  /** Where the newest page ended, which is the `seq` a follow starts after. */
+  tail = 0;
+}
+
+export type Connection = "connecting" | "open" | "closed";
+
+/** The client's stores, and the one connection that fills them. */
+export class HubClient {
+  connection = $state<Connection>("connecting");
+  /** Why the connection is not usable, in the operator's words. */
+  error = $state<string | undefined>(undefined);
+  /** The last thing the hub refused, if it refused the last thing asked of it. */
+  problem = $state<string | undefined>(undefined);
+  /** Every session the hub has told this client about, in the order it first did. */
+  sessions = $state<SessionInfo[]>([]);
+  /** The session on screen, if one is. */
+  opened = $state<SessionId | undefined>(undefined);
+
+  readonly #transcripts = new SvelteMap<SessionId, Transcript>();
+  #socket: WebSocket | undefined;
+  #ids = 0;
+  /**
+   * The requests waiting for a reply, by the id this client minted. Held as objects rather than as
+   * bare functions so the reply is delivered by a named call, not by invoking whatever the hub's
+   * frame happened to look up (CodeQL's unvalidated-dynamic-method-call, and good hygiene either
+   * way: the value that answers is the one this side stored).
+   */
+  readonly #pending = new Map<number, { answer: (reply: ClientReply) => void }>();
+
+  /** The transcript of a session, created empty on first use. */
+  transcript(sessionId: SessionId): Transcript {
+    const held = this.#transcripts.get(sessionId);
+    if (held !== undefined) return held;
+    const fresh = new Transcript();
+    this.#transcripts.set(sessionId, fresh);
+    return fresh;
+  }
+
+  /** Read the hub's token, open its socket, and say hello. The snapshot follows as frames. */
+  async connect(): Promise<void> {
+    try {
+      const response = await fetch("/token");
+      if (!response.ok) {
+        throw new Error(`the hub answered ${response.status} instead of its token`);
+      }
+      const token = (await response.text()).trim();
+      const scheme = location.protocol === "https:" ? "wss" : "ws";
+      const socket = new WebSocket(`${scheme}://${location.host}/ws`);
+      this.#socket = socket;
+      socket.addEventListener("message", (event) => this.#receive(String(event.data)));
+      socket.addEventListener("close", () => {
+        this.connection = "closed";
+        this.error ??= "The hub closed the connection.";
+        this.#socket = undefined;
+        // Nothing will answer a request in flight once the socket is gone, so settle them here.
+        // A caller that awaited one gets a refusal it can show (a composer that was sending stops
+        // sending) instead of a promise that never resolves.
+        const waiting = [...this.#pending.entries()];
+        this.#pending.clear();
+        for (const [id, entry] of waiting) {
+          entry.answer({
+            type: "error",
+            id,
+            error: { code: "failed", message: "the hub closed the connection" },
+          });
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener("open", () => resolve(), { once: true });
+        socket.addEventListener("error", () => reject(new Error("the hub's socket refused")), {
+          once: true,
+        });
+      });
+      // The hub answers a good hello with the session snapshot, not with a reply: there is no
+      // separate "welcome" frame, so the connection is open once the token is sent and the first
+      // `session` frame (or an `error` naming the token) says which way it went.
+      socket.send(JSON.stringify({ type: "hello", token }));
+      this.connection = "open";
+    } catch (caught) {
+      this.connection = "closed";
+      this.error = describe(caught);
+    }
+  }
+
+  /**
+   * Open a session: its newest page, then a follow from that page's `tail`. A second open of the
+   * same session is a no-op — its follow is already live.
+   */
+  async open(sessionId: SessionId): Promise<void> {
+    if (this.opened === sessionId) return;
+    const previous = this.opened;
+    this.opened = sessionId;
+    this.problem = undefined;
+    // A session nobody is looking at does not need its events streamed to this page.
+    if (previous !== undefined) {
+      void this.#request((id) => ({ type: "unfollow", id, sessionId: previous }));
+    }
+    const transcript = this.transcript(sessionId);
+    if (transcript.tail === 0 && transcript.events.length === 0) {
+      const reply = await this.#request((id) => ({
+        type: "events",
+        id,
+        query: { sessionId, limit: PAGE_SIZE },
+      }));
+      if (reply.type === "page") this.#applyTail(transcript, reply.page);
+      else this.problem = failed(reply);
+    }
+    // A faster switch opened another session while this page was in flight: that session is now
+    // the one followed, and following this one would leave a live follow on a session nobody is
+    // looking at.
+    if (this.opened !== sessionId) return;
+    // Following from the tail hands over whatever landed between the page and this line: the hub
+    // catches up from the log before it streams to the connection, so nothing in between is lost.
+    const followed = await this.#request((id) => ({
+      type: "follow",
+      id,
+      sessionId,
+      after: transcript.tail,
+    }));
+    if (followed.type === "error") this.problem = failed(followed);
+  }
+
+  /** Stop showing a session, and stop following it. */
+  async close(): Promise<void> {
+    const sessionId = this.opened;
+    if (sessionId === undefined) return;
+    this.opened = undefined;
+    await this.#request((id) => ({ type: "unfollow", id, sessionId }));
+  }
+
+  /**
+   * One page back: the events before the oldest this client holds, prepended. Nothing overlaps —
+   * the log answers strictly `seq < first` — and the caller keeps the scroll position.
+   */
+  async older(sessionId: SessionId): Promise<void> {
+    const transcript = this.transcript(sessionId);
+    const first = transcript.events[0]?.seq;
+    if (first === undefined || !transcript.older) return;
+    const reply = await this.#request((id) => ({
+      type: "events",
+      id,
+      query: { sessionId, before: first, limit: PAGE_SIZE },
+    }));
+    if (reply.type !== "page") {
+      this.problem = failed(reply);
+      return;
+    }
+    transcript.older = reply.page.older;
+    transcript.events = [
+      ...reply.page.events.filter((event) => event.seq < first),
+      ...transcript.events,
+    ];
+  }
+
+  /** Send a command to a session. `true` means the hub took it, not that the agent carried it out. */
+  async command(sessionId: SessionId, command: ClientCommand): Promise<boolean> {
+    const reply = await this.#request((id) => ({ type: "command", id, sessionId, command }));
+    if (reply.type === "ok") {
+      this.problem = undefined;
+      return true;
+    }
+    this.problem = failed(reply);
+    return false;
+  }
+
+  /** One message, one reply, matched by the id this client minted on this connection. */
+  #request(build: (id: number) => ClientMessage): Promise<ClientReply> {
+    const socket = this.#socket;
+    if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({
+        type: "error",
+        id: 0,
+        error: { code: "failed", message: "this page is not connected to the hub" },
+      });
+    }
+    this.#ids += 1;
+    const id = this.#ids;
+    const message = build(id);
+    const reply = new Promise<ClientReply>((answer) => this.#pending.set(id, { answer }));
+    socket.send(JSON.stringify(message));
+    return reply;
+  }
+
+  #receive(text: string): void {
+    let frame: HubFrame;
+    try {
+      frame = JSON.parse(text) as HubFrame;
+    } catch {
+      // Not a frame this client can read. There is no id to answer and nothing to show.
+      return;
+    }
+    switch (frame.type) {
+      case "session": {
+        this.#upsert(frame.session);
+        return;
+      }
+      case "event": {
+        this.#place(frame.sessionId, frame.event);
+        return;
+      }
+      case "page":
+      case "ok":
+      case "error": {
+        const waiting = this.#pending.get(frame.id);
+        if (waiting !== undefined) {
+          this.#pending.delete(frame.id);
+          waiting.answer(frame);
+          return;
+        }
+        // No request is waiting for this one. A refusal of the `hello` carries id 0 and is the
+        // only error that arrives that way: the token was wrong and the hub is closing.
+        if (frame.type === "error") this.error = frame.error.message;
+        return;
+      }
+      default:
+        // `queue` and `notify` are live state this build has no use for: M1 has no queue, and a
+        // notification is about an event the transcript already shows.
+        return;
+    }
+  }
+
+  /** A session's row whole, replacing the one this client held for it. */
+  #upsert(session: SessionInfo): void {
+    const index = this.sessions.findIndex((held) => held.id === session.id);
+    if (index < 0) this.sessions.push(session);
+    else this.sessions[index] = session;
+  }
+
+  /** One live event, placed against the newest `seq` this client has applied. */
+  #place(sessionId: SessionId, event: StoredEvent): void {
+    const transcript = this.transcript(sessionId);
+    // A page and the follow may overlap, and coalescing leaves legal holes: the only question is
+    // whether this `seq` is newer than what is held (ADR 0022).
+    if (placeEvent(transcript.last, event.seq) === "skip") return;
+    transcript.last = event.seq;
+    this.#insert(transcript, event);
+  }
+
+  /** The newest page: the tail page's last `seq` is the cursor a follow starts after. */
+  #applyTail(transcript: Transcript, page: EventPage): void {
+    for (const event of page.events) this.#insert(transcript, event);
+    transcript.tail = page.tail;
+    transcript.last = page.tail;
+    transcript.older = page.older;
+  }
+
+  /** Hold one event, dropping the deltas it replaces (ADR 0017). */
+  #insert(transcript: Transcript, event: StoredEvent): void {
+    if (event.type === "message") {
+      // The turn's deltas were in the client for as long as the message had not landed; now that
+      // it has, they are the same content twice, so they go.
+      const events = transcript.events;
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const held = events[index];
+        if (
+          held !== undefined &&
+          (held.type === "delta" || held.type === "thinking") &&
+          held.messageId === event.id
+        ) {
+          events.splice(index, 1);
+        }
+      }
+    }
+    transcript.events.push(event);
+  }
+}
+
+function failed(reply: ClientReply): string {
+  return reply.type === "error" ? reply.error.message : "the hub did not answer that";
+}
+
+function describe(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught);
+}

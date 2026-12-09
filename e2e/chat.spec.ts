@@ -1,0 +1,166 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { SEED_DIR, SEED_HARNESS, SEED_HOST, SEED_TURNS, seedPrompt } from "./seed.ts";
+
+// The chat client against the real hub (ADR 0010, 0014), at both widths. The transcript the
+// launcher seeds is the only fixture: everything a test reads here came through the event log, the
+// WebSocket and the browser.
+
+const CONFIG = join(homedir(), ".config", "stigmergy");
+
+/** A prompt this test types, which no seeded turn and no other project's test contains. */
+function typed(project: string): string {
+  return `a prompt typed at ${project}`;
+}
+
+/** Everything the page complains about while a test runs, in the browser's own words. */
+function watch(page: Page): string[] {
+  const problems: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(`console: ${message.text()}`);
+  });
+  page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
+  page.on("requestfailed", (request) => problems.push(`request: ${request.url()}`));
+  return problems;
+}
+
+/** How much wider the page is than the window it was given. Above zero is a sideways scroll. */
+function overflow(page: Page): Promise<number> {
+  return page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+}
+
+/** The one seeded session, opened from the list and read as far as its newest page. */
+async function openSession(page: Page): Promise<void> {
+  await page.goto("/");
+  const row = page.getByTestId("session-row");
+  await expect(row).toHaveCount(1);
+  await row.click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+  // The tail page is what has to be there before anything else is measured.
+  await expect(page.getByText(seedPrompt(SEED_TURNS), { exact: true })).toBeVisible();
+}
+
+test("runs with no Stigmergy config to read", () => {
+  // Where the property is load-bearing: the e2e job gives the browser an empty HOME (ADR 0014).
+  // A developer who uses Stigmergy on the same machine has one, and is not the case under test.
+  test.skip(!process.env.CI, "the container run is the one that proves a fresh machine");
+  // If this ever fails, the run is not proving what it claims: a default that only works on a
+  // set-up machine would pass it.
+  expect(existsSync(CONFIG)).toBe(false);
+});
+
+test("boots and lists the seeded session", async ({ page }) => {
+  const problems = watch(page);
+  await page.goto("/");
+
+  const row = page.getByTestId("session-row");
+  await expect(row).toHaveCount(1);
+  // Title, host and harness: what the hub says about the session, with nothing entered by hand.
+  await expect(row).toContainText(SEED_DIR);
+  await expect(row).toContainText(SEED_HOST);
+  await expect(row).toContainText(SEED_HARNESS);
+  // It connected: no banner, and nothing the browser called an error on the way.
+  await expect(page.getByTestId("connection")).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+test("says so when the hub refuses the page's token", async ({ page }) => {
+  // The hub answers a bad `hello` with an error carrying id 0 and then closes: there is no reply
+  // to wait for, so the page has to say what happened rather than sit on "Connecting".
+  await page.route("**/token", (route) => route.fulfill({ body: "not-the-token" }));
+  await page.goto("/");
+
+  await expect(page.getByTestId("connection")).toContainText("token");
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+});
+
+test("opens the session on its newest page", async ({ page }) => {
+  await openSession(page);
+
+  // The tail: the last turn's prompt, its reply, and the card it left answered. The first turn is
+  // a page this client has not read yet.
+  await expect(page.getByText("Hello world").last()).toBeVisible();
+  await expect(page.getByText(seedPrompt(1), { exact: true })).toHaveCount(0);
+
+  // The controls are the ones this session's capabilities name: the abort it can do, and an honest
+  // line for the ones this build has no control for instead of a button that could not work.
+  await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
+  await expect(page.getByTestId("reported-not-answerable")).toContainText("models");
+});
+
+test("scrolls back to the first event", async ({ page }) => {
+  await openSession(page);
+  const transcript = page.getByTestId("transcript");
+  const start = page.getByTestId("transcript-start");
+
+  // Reaching the top asks for the page before it; the transcript only says it is at the beginning
+  // once the log has no older events, so this loops until the first turn is on screen.
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (await start.isVisible()) break;
+    await transcript.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await page.waitForTimeout(120);
+  }
+
+  await expect(start).toBeVisible();
+  await expect(page.getByText(seedPrompt(1), { exact: true })).toBeVisible();
+  // The last turn went off screen as the first arrived: this was a scroll, not a re-render.
+  await expect(page.getByText(seedPrompt(SEED_TURNS), { exact: true })).not.toBeInViewport();
+});
+
+test("takes a prompt and answers the card it raises", async ({ page }, testInfo) => {
+  const prompt = typed(testInfo.project.name);
+  await openSession(page);
+  const replies = page.getByTestId("message-assistant");
+  const before = await replies.count();
+
+  const composer = page.getByTestId("composer");
+  await composer.fill(prompt);
+  await composer.press("Enter");
+
+  // The prompt is the operator's own row, and the agent's answer arrives as events: `ok` was only
+  // the hub taking the command (ADR 0010).
+  await expect(page.getByTestId("message-user").filter({ hasText: prompt })).toBeVisible();
+  await expect(replies).toHaveCount(before + 1);
+  // The reply is one row: the deltas that streamed into it are gone, not shown twice (ADR 0017).
+  await expect(page.getByTestId("row-streaming")).toHaveCount(0);
+
+  // The turn stops on a card, which is the only channel a harness has for a permission.
+  const card = page.getByTestId("permission-card").last();
+  await card.getByRole("button", { name: "Allow" }).click();
+  await expect(card.getByTestId("permission-decision")).toHaveText("Answered: Allow");
+  await expect(page.getByRole("button", { name: "Allow" })).toHaveCount(0);
+  // And it settles: the hub's row is idle again, which is a `session` frame, not an event.
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+});
+
+test("fits the width it is given", async ({ page }, testInfo) => {
+  await page.goto("/");
+  expect(await overflow(page), `the session list at ${testInfo.project.name}`).toBeLessThanOrEqual(
+    0,
+  );
+
+  await page.getByTestId("session-row").click();
+  const transcript = page.getByTestId("transcript");
+  await expect(transcript).toBeVisible();
+  expect(await overflow(page), `an open session at ${testInfo.project.name}`).toBeLessThanOrEqual(
+    0,
+  );
+  // And nothing inside the transcript is wider than it: long lines wrap rather than hide.
+  const inside = await transcript.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(inside, `the transcript at ${testInfo.project.name}`).toBeLessThanOrEqual(0);
+});
+
+test("answers an app route the build didn't prerender", async ({ request }) => {
+  const response = await request.get("/sessions/anything");
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("text/html; charset=utf-8");
+  // The shell, not a rendered page: the app is client-only, so the body holds the entry script and
+  // the title arrives once the browser runs it.
+  expect(await response.text()).toContain("/_app/immutable/entry/start.");
+});

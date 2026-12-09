@@ -3,8 +3,8 @@
 // distinction matters — answering a mistyped script path with a page hides the typo behind a blank
 // screen.
 //
-// `scripts/serve-stub.mjs` serves the same rule without a dependency, because e2e starts it in a
-// container with nothing installed. It retires when this server is the e2e launcher.
+// This is the rule e2e runs against: `scripts/serve-e2e.mjs` hands `createHubServer` the built web
+// package, so the server a browser meets in a test is the one it will meet in use.
 
 import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
