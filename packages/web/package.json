@@ -19,5 +19,8 @@
     "svelte-check": "4.7.9",
     "typescript": "6.0.3",
     "vite": "8.4.1"
+  },
+  "dependencies": {
+    "@stigmergy-dev/protocol": "workspace:*"
   }
 }

@@ -14,6 +14,15 @@ importers:
       '@playwright/test':
         specifier: 1.65.2
         version: 1.65.2
+      '@stigmergy-dev/harness-pi':
+        specifier: workspace:*
+        version: link:packages/harnesses/pi
+      '@stigmergy-dev/hub':
+        specifier: workspace:*
+        version: link:packages/hub
+      '@stigmergy-dev/testing':
+        specifier: workspace:*
+        version: link:packages/testing
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -119,6 +128,10 @@ importers:
   packages/trackers/github-issues: {}
 
   packages/web:
+    dependencies:
+      '@stigmergy-dev/protocol':
+        specifier: workspace:*
+        version: link:../protocol
     devDependencies:
       '@sveltejs/adapter-static':
         specifier: 4.0.1

@@ -1,0 +1,190 @@
+<script lang="ts">
+// One event, as the transcript shows it. Every kind has a row: the ones this build cannot
+// answer say so, and none of them pretends to be a control.
+import type { ClientCommand } from "@stigmergy-dev/protocol";
+import PermissionCard from "./PermissionCard.svelte";
+import type { Row } from "./rows.ts";
+
+let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void } = $props();
+</script>
+
+{#if row.type === "message"}
+  <div class="row message" class:user={row.role === "user"} data-testid="message-{row.role}">
+    <p class="who">{row.role === "user" ? "You" : "Agent"}</p>
+    {#if row.thinking !== undefined}
+      <details class="thinking">
+        <summary>Thinking</summary>
+        <p>{row.thinking}</p>
+      </details>
+    {/if}
+    <p class="text">{row.text}</p>
+  </div>
+{:else if row.type === "streaming"}
+  <div class="row streaming" class:quiet={row.thinking} data-testid="row-streaming">
+    <p class="text">{row.text}</p>
+  </div>
+{:else if row.type === "tool"}
+  <div class="row tool" data-testid="row-tool">
+    <p class="tool-line">
+      <span class="tool-name">{row.name}</span>
+      <span class="badge {row.status}">{row.status}</span>
+      {#if row.durationMs !== undefined}<span class="quiet">{row.durationMs} ms</span>{/if}
+    </p>
+    {#if row.args !== undefined}<p class="args">{row.args}</p>{/if}
+    {#if row.result !== undefined && row.result !== ""}<pre class="result">{row.result}</pre>{/if}
+  </div>
+{:else if row.type === "permission"}
+  <PermissionCard
+    card={row.card}
+    decision={row.decision}
+    onanswer={(answer) => oncommand({ type: "permission", id: row.card.id, ...answer })}
+  />
+{:else if row.type === "question"}
+  <p class="row reported" data-testid="row-question">
+    The agent asked {row.count} question{row.count === 1 ? "" : "s"}. Answering needs a control
+    this build does not have: reported, not answerable.
+  </p>
+{:else if row.type === "desk-prompt"}
+  <p class="row reported" data-testid="row-desk-prompt">
+    The agent is waiting on a {row.kind} dialog on the host's own screen{#if row.title !==
+    undefined}: “{row.title}”{/if}. It can only be answered there: reported, not answerable.
+    {#if row.closed}<span class="quiet">It has since closed.</span>{/if}
+  </p>
+{:else if row.type === "notice"}
+  <p class="row notice {row.level}" data-testid="row-notice">{row.message}</p>
+{:else if row.type === "status"}
+  <p class="row status" data-testid="row-status">
+    {row.status}{#if row.detail !== undefined}<span class="quiet"> · {row.detail}</span>{/if}
+  </p>
+{:else if row.type === "raw"}
+  <pre class="row raw" data-testid="row-raw">{row.text}</pre>
+{:else if row.type === "usage"}
+  <p class="row footer">
+    usage
+    {#if row.input !== undefined}· in {row.input}{/if}
+    {#if row.output !== undefined}· out {row.output}{/if}
+    {#if row.costUsd !== undefined}· ${row.costUsd.toFixed(4)}{/if}
+  </p>
+{:else if row.type === "context"}
+  <p class="row footer">context · {row.used} of {row.window} tokens</p>
+{:else if row.type === "limits"}
+  <p class="row footer">usage limits from {row.provider}: reported, not answerable.</p>
+{/if}
+
+<style>
+  .row {
+    margin: 0 0 0.5rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .message {
+    border: 1px solid var(--line);
+    border-radius: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--surface);
+  }
+
+  .message.user {
+    background: var(--mine);
+  }
+
+  .who {
+    margin: 0 0 0.25rem;
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--quiet);
+  }
+
+  .text {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .thinking {
+    margin: 0 0 0.5rem;
+    font-size: 0.85rem;
+    color: var(--quiet);
+  }
+
+  .streaming .text {
+    color: var(--quiet);
+  }
+
+  .streaming.quiet .text {
+    font-style: italic;
+  }
+
+  .tool {
+    border-left: 2px solid var(--line);
+    padding: 0 0 0 0.6rem;
+    font-size: 0.9rem;
+  }
+
+  .tool-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: baseline;
+    margin: 0;
+  }
+
+  .tool-name {
+    font-family: var(--mono);
+  }
+
+  .badge {
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    padding: 0 0.35rem;
+    font-size: 0.75rem;
+  }
+
+  .badge.error {
+    border-color: var(--error);
+    color: var(--error);
+  }
+
+  .args,
+  .result {
+    margin: 0.25rem 0 0;
+    font-family: var(--mono);
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .args {
+    color: var(--quiet);
+  }
+
+  .notice,
+  .reported,
+  .status,
+  .footer {
+    font-size: 0.85rem;
+    color: var(--quiet);
+  }
+
+  .notice.warning {
+    color: var(--warning);
+  }
+
+  .notice.error {
+    color: var(--error);
+  }
+
+  .raw {
+    font-family: var(--mono);
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 0 0 0.5rem;
+  }
+
+  .quiet {
+    color: var(--quiet);
+    font-size: 0.8rem;
+  }
+</style>

@@ -92,9 +92,9 @@ pnpm format         # Biome --write, before `pnpm check`
   the fakes first on `PATH`.
 - Anything that starts a process or reads Stigmergy state uses isolation. A test that shares a state
   directory interferes with another one, and the log never says who did it.
-- e2e runs the built web package through `scripts/serve-stub.mjs` at 390×844 and 1536×960, in a
-  container with no `~/.config/stigmergy`. It asserts that absence, so a default that only works on a
-  set-up machine cannot pass.
+- e2e runs the built web package against a real hub started by `scripts/serve-e2e.mjs`, on a fake
+  host with a seeded transcript, at 390×844 and 1536×960, in a container with no `~/.config/stigmergy`.
+  It asserts that absence, so a default that only works on a set-up machine cannot pass.
 - If the guard trips on something legitimate, rename the thing. Widening the rule is how the guard
   stops being worth having.
 
@@ -104,7 +104,7 @@ pnpm format         # Biome --write, before `pnpm check`
 packages/     the workspace: protocol, hub, hostd, memory, web, harnesses, forges, trackers, testing
 docs/         north star, architecture, decisions (one numbered record per choice)
 e2e/          Playwright specs
-scripts/      the guard and the stub hub server
+scripts/      the guard and the e2e hub launcher
 ```
 
 A decision changes through a new record that supersedes the old one, never by editing it. Add
