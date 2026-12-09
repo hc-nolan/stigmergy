@@ -558,6 +558,42 @@ describe("serving the web build", () => {
   });
 });
 
+describe("a prompt too long for one record", () => {
+  it("reaches the agent whole, so the transcript has the prompt the operator typed", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    const text = "look at this";
+    // A prompt with an image is the case that reaches the limit: base64 in the JSON goes past
+    // MAX_RECORD_BYTES, so the hub writes it as parts marked `more` (ADR 0009). A wiring mistake —
+    // a dropped `more`, parts in the wrong order — would still pass `inputParts`'s unit test but
+    // reach the agent as unparseable bytes.
+    const image = "iVBORw0KGgo=".repeat(30_000);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: {
+        type: "prompt",
+        text,
+        images: [{ mimeType: "image/png", data: image, name: "shot.png" }],
+      },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    // The translator only writes a user message when the record it read was one whole JSON frame.
+    await untilLogged(opened, (events) =>
+      events.some((event) => event.type === "message" && event.role === "user"),
+    );
+    const asked = kinds(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+      "message",
+    ).find((event) => event.role === "user");
+    expect(asked?.text).toBe(text);
+    // And the agent itself is answering it, which it cannot do for a prompt it never read whole.
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "running");
+  }, 30_000);
+});
+
 describe("a command's frame on the wire", () => {
   it("is one part when it fits, and parts that rejoin to the same JSON when it does not", () => {
     const frame = JSON.stringify({ type: "prompt", message: "Hello world" });
