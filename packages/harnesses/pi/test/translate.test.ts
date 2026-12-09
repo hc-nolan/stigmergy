@@ -562,6 +562,68 @@ describe("the rest of the log", () => {
     expect(second.events).toHaveLength(1);
   });
 
+  it("holds a frame that completed after one still arriving", () => {
+    const longLine = JSON.stringify({
+      type: "extension_ui_request",
+      id: "ui1",
+      method: "notify",
+      message: "long",
+    });
+    const half = Math.floor(longLine.length / 2);
+    const stderr = record("err", "Warning: an extension failed to load", 2);
+
+    // The stderr line completes while the stdout frame is half-read. Emitting it now would leave a
+    // hole at offset 0 that a resume re-reads, so it waits behind the unfinished frame.
+    const opening = translate(
+      initialTranslateState(),
+      chunk(0, {
+        ts: 1,
+        dir: "out",
+        data: longLine.slice(0, half),
+        more: true,
+      }),
+    );
+    const interleaved = translate(opening.state, chunk(40, stderr));
+    expect(interleaved.events).toEqual([]);
+    // The offset was already 0 and stays there: a driver persists nothing, and a restart re-reads.
+    expect(interleaved.safeOffset).toBe(0);
+
+    // When the stdout frame completes, both frames are emitted in offset order.
+    const completed = translate(
+      interleaved.state,
+      chunk(80, { ts: 1, dir: "out", data: longLine.slice(half) }),
+    );
+    expect(completed.events.map((item) => item.event.type)).toEqual(["notice", "raw"]);
+    expect(completed.safeOffset).toBe(120);
+  });
+
+  it("releases what a half-written line blocked when the agent dies", () => {
+    const line = JSON.stringify({ type: "extension_ui_request", id: "ui1", method: "notify" });
+    const opening = translate(
+      initialTranslateState(),
+      chunk(0, {
+        ts: 1,
+        dir: "out",
+        data: line.slice(0, 10),
+        more: true,
+      }),
+    );
+    const interleaved = translate(opening.state, chunk(40, record("err", "Warning: died", 2)));
+    expect(interleaved.events).toEqual([]);
+
+    const exited = translate(
+      interleaved.state,
+      chunk(80, { ts: 3, exit: { code: 1, signal: null } }),
+    );
+    // The half-written line is not a frame; the stderr line behind it is, and the failure is said.
+    expect(exited.events.map((item) => item.event)).toEqual([
+      { type: "raw", stream: "stderr", text: "Warning: died" },
+      { type: "status", status: "exited" },
+      { type: "notice", level: "error", message: "the agent exited with code 1" },
+    ]);
+    expect(exited.safeOffset).toBe(120);
+  });
+
   it("says when the agent refused a command the operator sent", () => {
     const { events } = run([
       chunk(
@@ -577,6 +639,26 @@ describe("the rest of the log", () => {
     ]);
     expect(lines(events)).toEqual([
       { type: "notice", level: "warning", message: "agent is streaming" },
+    ]);
+  });
+
+  it("reports a reply cut off at the limit, and an aborted turn", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "message_end",
+          message: { role: "assistant", content: "half a sen", stopReason: "length" },
+        }),
+      ),
+      chunk(40, record("out", { type: "agent_settled", aborted: true })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "message", id: "m0", role: "assistant", text: "half a sen" },
+      { type: "notice", level: "warning", message: "the reply was cut off at the limit" },
+      { type: "notice", level: "info", message: "the turn was aborted" },
+      { type: "status", status: "idle" },
     ]);
   });
 

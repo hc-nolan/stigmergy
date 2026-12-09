@@ -16,7 +16,14 @@ import {
   summarizeArgs,
   type TodoItem,
 } from "@stigmergy-dev/protocol";
-import { EMPTY_FRAMES, type Frame, type FramesState, pushRecord } from "./frames.ts";
+import {
+  EMPTY_FRAMES,
+  type Frame,
+  type FramesState,
+  flushFrames,
+  pushRecord,
+  waitingOffset,
+} from "./frames.ts";
 
 /** One event with the time its frame carried, which is what the hub stores as `ts`. */
 export interface TranslatedEvent {
@@ -72,6 +79,11 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
 
   const record = chunk.record;
   if ("exit" in record) {
+    // The agent is gone, so the frame in progress will never complete; the frames it blocked are
+    // whole and still belong in the log.
+    const flushed = flushFrames(state.frames);
+    draft.frames = flushed.state;
+    for (const frame of flushed.frames) onFrame(draft, frame);
     draft.status = "exited";
     draft.events.push({
       ts: record.ts,
@@ -96,10 +108,11 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
 
   const joined = pushRecord(state.frames, record, chunk.offset);
   draft.frames = joined.state;
-  // An unfinished frame holds the offset back: a resume from inside it would decode half a line.
-  const pendingOffsets = Object.values(joined.state.pending).map((pending) => pending.offset);
-  if (pendingOffsets.length > 0) draft.safeOffset = Math.min(...pendingOffsets);
-  for (const frame of joined.frames) onFrame(draft, frame, chunk.offset);
+  // The offset stops at the first frame not yet emitted: a resume from inside one decodes half a
+  // line, and emitting past it would leave a hole a resume translates twice.
+  const waiting = waitingOffset(joined.state);
+  if (waiting !== undefined) draft.safeOffset = waiting;
+  for (const frame of joined.frames) onFrame(draft, frame);
   return finish(draft);
 }
 
@@ -135,7 +148,7 @@ function finish(draft: Draft): Translation {
  * an answer is in the log even though the agent's own echo may never be. `err` is pi's own stderr:
  * one `raw` event, indexed but never a `notice` per line.
  */
-function onFrame(draft: Draft, frame: Frame, offset: number): void {
+function onFrame(draft: Draft, frame: Frame): void {
   const line = frame.text.trim();
   if (line === "") return;
 
@@ -156,8 +169,8 @@ function onFrame(draft: Draft, frame: Frame, offset: number): void {
     return;
   }
 
-  if (frame.dir === "in") onInput(draft, record, frame.ts, offset);
-  else onOut(draft, record, frame.ts, offset);
+  if (frame.dir === "in") onInput(draft, record, frame.ts, frame.offset);
+  else onOut(draft, record, frame.ts, frame.offset);
 }
 
 /** Operator input, echoed because a reindex must reproduce it and the agent's echo is not enough. */

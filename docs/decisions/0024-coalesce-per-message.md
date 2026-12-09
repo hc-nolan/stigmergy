@@ -35,9 +35,12 @@ boundary.**
 3. **`status running` is written once per run.** pi emits both `agent_start` and `turn_start`, and
    every event is a permanent row.
 4. **The offset a driver persists is the translator's `safeOffset`**, not the last record's `next`.
-   While a frame is part-received, that is the offset the frame started at; otherwise it is the
-   chunk's `next`. Storing an offset inside a frame makes a resume decode half a line, which is a
-   live run and a reindex disagreeing about the same log.
+   A frame can be part-received while later records complete, so the translator **holds** every frame
+   that comes after an unfinished one and emits nothing past it: the offset only advances over a
+   contiguous prefix of the log, and a restart re-translates exactly what was never emitted. `exit`
+   releases what a half-written line blocked — the line is not a frame, the frames behind it are.
+   Storing an offset inside a frame makes a resume decode half a line, which is a live run and a
+   reindex disagreeing about the same log.
 5. **`Translation.coalesce` is a list.** A driver may batch several records into one `commit`, and
    each `message_end` in that batch closes its own message, so the hub's `commit` takes one id or
    many.
