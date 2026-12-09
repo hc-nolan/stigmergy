@@ -49,7 +49,7 @@ describe("pi's harness", () => {
     expect(piHarness.name).toBe("pi");
   });
 
-  it("spawns `pi --mode rpc`, with the model when one was asked for", () => {
+  it("spawns `pi --mode rpc --no-session`, with the model when one was asked for", () => {
     expect(piHarness.spawn({ sessionId: session.id, cwd: "/work" }, context)).toEqual({
       argv: piArgv(),
       cwd: "/work",

@@ -35,9 +35,13 @@ export const PI_CAPABILITIES: readonly Capability[] = [
   "usageLimits",
 ];
 
-/** The command line the relay spawns. `--mode rpc` is what makes the frames JSON lines. */
+/**
+ * The command line the relay spawns. `--mode rpc` is what makes the frames JSON lines, and
+ * `--no-session` stops pi from persisting its own session: the hub owns the session, and a pi that
+ * resumed or handed off to its own session daemon would take its frames off the relay's stdio.
+ */
 export function piArgv(): string[] {
-  return ["pi", "--mode", "rpc"];
+  return ["pi", "--mode", "rpc", "--no-session"];
 }
 
 /** What hostd's `inventory` runs to learn pi's version. */
@@ -66,7 +70,7 @@ export const piHarness: Harness = {
   },
 
   /**
-   * `pi --mode rpc`, plus the model. Nothing else has a flag in this build: `--mode` is already pi's
+   * `pi --mode rpc --no-session`, plus the model. Nothing else has a flag in this build: `--mode` is already pi's
    * output mode, so its permission mode is switched over rpc instead, and neither a resume nor a
    * fork has an argv the fake pi could be held to. Rather than spawn a fresh session and silently
    * lose what the operator asked for, a request that names one of those is refused — reported, not
