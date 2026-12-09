@@ -1,18 +1,22 @@
-// Dial the hostd the hub should use, adopting a live one or spawning the workspace hostd (ADR
-// 0019, ADR 0026).
+// Choosing hostd (ADR 0019, ADR 0026).
 //
 // A descriptor already on disk is tried first: if the previous hub left hostd running, the new hub
-// adopts it and nothing is started twice. When the descriptor is stale — its process gone — or
-// there is none, the hub spawns `packages/hostd/src/main.ts --hostd` as a detached child under this
-// process's Node. hostd binds loopback on a free port and writes its descriptor only after it is
-// listening, so this polls for the descriptor and then dials it.
+// adopts it and nothing is started twice. When the descriptor is stale — its process gone, or a port
+// that accepts a connection and never answers the handshake — or there is none, the hub spawns
+// `packages/hostd/src/main.ts --hostd` as a detached child under this process's Node. hostd binds
+// loopback on a free port and writes its descriptor only after it is listening, so this polls for
+// the descriptor and then dials it.
 //
-// Choosing hostd is the caller's job, not the server's: `createHubServer` receives the connection
-// this module returns.
+// Every dial carries a deadline: a hostd that is gone refuses the connection at once, but a dead
+// port held by another process accepts it and says nothing, and a hub that waited on that would
+// never finish starting. Choosing hostd is the caller's job, not the server's: `createHubServer`
+// receives the connection this module returns.
 
 import { spawn } from "node:child_process";
 import { HostdClient, hostdDescriptorPath, readHostdDescriptor } from "@stigmergy-dev/hostd";
 
+/** How long one dial may take: the TCP connect and the hello reply, together. */
+const DIAL_TIMEOUT_MS = 2_000;
 /** How long to wait for a spawned hostd to write its descriptor and accept the dial. */
 const CONNECT_TIMEOUT_MS = 10_000;
 const CONNECT_POLL_MS = 50;
@@ -34,10 +38,13 @@ export async function connectHostd(options: ConnectHostdOptions): Promise<HostdC
   const existing = readHostdDescriptor(descriptorPath);
   if (existing !== undefined) {
     try {
-      return await HostdClient.connect(existing.url, existing.token);
+      return await HostdClient.connect(existing.url, existing.token, {
+        timeoutMs: DIAL_TIMEOUT_MS,
+      });
     } catch {
-      // The descriptor named a process that no longer answers. Fall through and start a fresh one;
-      // the child overwrites the descriptor at the same path when it is listening.
+      // The descriptor named a hostd that no longer answers — or one whose port is now held by a
+      // process that takes the connection and never handshakes. Fall through and start a fresh
+      // one; the child overwrites the descriptor at the same path when it is listening.
     }
   }
 
@@ -63,7 +70,12 @@ export async function connectHostd(options: ConnectHostdOptions): Promise<HostdC
     const descriptor = readHostdDescriptor(descriptorPath);
     if (descriptor !== undefined) {
       try {
-        return await HostdClient.connect(descriptor.url, descriptor.token);
+        // One short deadline per attempt, never past the spawn's own: the descriptor read here may
+        // still be the stale one, and a dial that spent the whole spawn deadline on it would never
+        // reach the descriptor the child writes over it.
+        return await HostdClient.connect(descriptor.url, descriptor.token, {
+          timeoutMs: Math.min(DIAL_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
+        });
       } catch (error) {
         // Listening is written before the descriptor; a dial can still race the socket's accept.
         lastError = error;
