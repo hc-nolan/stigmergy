@@ -1,0 +1,656 @@
+// pi's frames into `SessionEvent`s: a pure function of the raw log (ADR 0023).
+//
+// No clock, no I/O, no session, no hub: records in, events and the next state out. Everything it
+// needs is in the frames, so a reindex replays the whole log through this same function and gets the
+// same events, the same ids and the same coalescing (ADR 0022). Ids that a frame does not carry are
+// minted from the record's offset, never from a random source, for exactly that reason.
+//
+// A message is coalesced when it ends rather than when the turn does (ADR 0024), because a turn with
+// a tool call in it finishes more than one assistant message.
+
+import {
+  type RawChunk,
+  type SessionEvent,
+  type SessionStatus,
+  type SubagentInfo,
+  summarizeArgs,
+  type TodoItem,
+} from "@stigmergy-dev/protocol";
+import { EMPTY_FRAMES, type Frame, type FramesState, pushRecord } from "./frames.ts";
+
+/** One event with the time its frame carried, which is what the hub stores as `ts`. */
+export interface TranslatedEvent {
+  event: SessionEvent;
+  ts: number;
+}
+
+export interface TranslateState {
+  /** The frame in progress, per direction. Nothing else about the agent is remembered. */
+  frames: FramesState;
+  status: SessionStatus;
+  /** The assistant message being streamed: the id its deltas carry. */
+  message?: string;
+  /** The turn's usage, summed over its messages, written when the turn settles. */
+  usage?: Extract<SessionEvent, { type: "usage" }>;
+  /** The last subagent snapshot written per tool id, so a repeated one is not stored again. */
+  subagents?: Readonly<Record<string, string>>;
+}
+
+export interface Translation {
+  state: TranslateState;
+  events: TranslatedEvent[];
+  /** Message ids whose deltas the hub deletes with the events above (ADR 0024). */
+  coalesce?: string[];
+  /**
+   * The raw offset a driver may persist for this chunk. Never inside a frame: when a part has
+   * arrived and its frame has not, this is the offset that frame started at, so storing it here
+   * re-reads the frame whole instead of decoding half a line (see `frames.ts`).
+   */
+  safeOffset: number;
+}
+
+/** A single stderr line longer than this is not a line; the rest is in the raw log on the host. */
+export const MAX_RAW_CHARS = 4096;
+
+export function initialTranslateState(): TranslateState {
+  return { frames: EMPTY_FRAMES, status: "starting" };
+}
+
+type Json = Record<string, unknown>;
+
+export function translate(state: TranslateState, chunk: RawChunk): Translation {
+  const draft: Draft = {
+    frames: state.frames,
+    status: state.status,
+    message: state.message,
+    usage: state.usage,
+    subagents: { ...state.subagents },
+    events: [],
+    coalesce: [],
+    safeOffset: chunk.next,
+  };
+
+  const record = chunk.record;
+  if ("exit" in record) {
+    draft.status = "exited";
+    draft.events.push({
+      ts: record.ts,
+      event: { type: "status", status: "exited" },
+    });
+    const { code, signal } = record.exit;
+    if (signal !== null || (code !== null && code !== 0)) {
+      draft.events.push({
+        ts: record.ts,
+        event: {
+          type: "notice",
+          level: "error",
+          message:
+            signal !== null
+              ? `the agent was killed by ${signal}`
+              : `the agent exited with code ${code}`,
+        },
+      });
+    }
+    return finish(draft);
+  }
+
+  const joined = pushRecord(state.frames, record, chunk.offset);
+  draft.frames = joined.state;
+  // An unfinished frame holds the offset back: a resume from inside it would decode half a line.
+  const pendingOffsets = Object.values(joined.state.pending).map((pending) => pending.offset);
+  if (pendingOffsets.length > 0) draft.safeOffset = Math.min(...pendingOffsets);
+  for (const frame of joined.frames) onFrame(draft, frame, chunk.offset);
+  return finish(draft);
+}
+
+interface Draft {
+  frames: FramesState;
+  status: SessionStatus;
+  message?: string | undefined;
+  usage?: Extract<SessionEvent, { type: "usage" }> | undefined;
+  subagents: Record<string, string>;
+  events: TranslatedEvent[];
+  coalesce: string[];
+  safeOffset: number;
+}
+
+function finish(draft: Draft): Translation {
+  const state: TranslateState = {
+    frames: draft.frames,
+    status: draft.status,
+    ...(draft.message === undefined ? {} : { message: draft.message }),
+    ...(draft.usage === undefined ? {} : { usage: draft.usage }),
+    ...(Object.keys(draft.subagents).length === 0 ? {} : { subagents: draft.subagents }),
+  };
+  return {
+    state,
+    events: draft.events,
+    safeOffset: draft.safeOffset,
+    ...(draft.coalesce.length === 0 ? {} : { coalesce: draft.coalesce }),
+  };
+}
+
+/**
+ * One frame. `in` is what the hub wrote to the agent, logged before it was written, so a prompt or
+ * an answer is in the log even though the agent's own echo may never be. `err` is pi's own stderr:
+ * one `raw` event, indexed but never a `notice` per line.
+ */
+function onFrame(draft: Draft, frame: Frame, offset: number): void {
+  const line = frame.text.trim();
+  if (line === "") return;
+
+  if (frame.dir === "err") {
+    draft.events.push({ ts: frame.ts, event: { type: "raw", stream: "stderr", text: clip(line) } });
+    return;
+  }
+
+  const record = parse(line);
+  if (record === undefined) {
+    // Not a JSON frame. A harness that prints to stdout is showing it to a person, so keep it.
+    if (frame.dir === "out") {
+      draft.events.push({
+        ts: frame.ts,
+        event: { type: "raw", stream: "stdout", text: clip(line) },
+      });
+    }
+    return;
+  }
+
+  if (frame.dir === "in") onInput(draft, record, frame.ts, offset);
+  else onOut(draft, record, frame.ts, offset);
+}
+
+/** Operator input, echoed because a reindex must reproduce it and the agent's echo is not enough. */
+function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
+  const type = str(record.type);
+
+  // A prompt, a steer and a follow-up all put a message into the conversation.
+  if (type === "prompt" || type === "steer" || type === "follow_up") {
+    const text = str(record.message) ?? str((record.message as Json | undefined)?.text);
+    if (text !== undefined && text !== "") {
+      draft.events.push({
+        ts,
+        event: { type: "message", id: `u${offset}`, role: "user", text },
+      });
+    }
+    return;
+  }
+
+  // An answer to a card. The verdict is the operator's, so it is stored from here, not from the
+  // agent's echo of it.
+  if (type === "extension_ui_response") {
+    const id = str(record.id);
+    if (id === undefined) return;
+    draft.events.push({
+      ts,
+      event: { type: "permission-resolved", id, decision: decisionOf(record) },
+    });
+  }
+}
+
+function decisionOf(record: Json): string {
+  if (record.cancelled === true) return "cancelled";
+  const value = record.value;
+  if (typeof value === "string") return value;
+  if (record.confirmed === true) return "confirmed";
+  if (record.confirmed === false) return "declined";
+  return "answered";
+}
+
+/** What pi emitted. */
+function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
+  const type = str(record.type);
+  switch (type) {
+    case "turn_start":
+    case "agent_start": {
+      // pi emits both at the start of a run, and each event is a permanent transcript row.
+      if (draft.status === "running") return;
+      draft.status = "running";
+      draft.events.push({ ts, event: { type: "status", status: "running", since: ts } });
+      return;
+    }
+
+    case "message_start": {
+      const name = str((record.message as Json | undefined)?.role);
+      if (name === "assistant") draft.message = `m${offset}`;
+      return;
+    }
+
+    case "message_update": {
+      const update = record.assistantMessageEvent as Json | undefined;
+      const delta = str(update?.delta);
+      if (update === undefined || delta === undefined) return;
+      // If `message_start` never arrived, the first delta opens the message: the id must not be
+      // the delta's own offset, or `message_end` would write a different message than the one the
+      // deltas stream into and coalescing would find nothing to delete.
+      draft.message ??= `m${offset}`;
+      const messageId = draft.message;
+      if (update.type === "thinking_delta") {
+        draft.events.push({ ts, event: { type: "thinking", messageId, text: delta } });
+      } else if (update.type === "text_delta") {
+        draft.events.push({ ts, event: { type: "delta", messageId, text: delta } });
+      }
+      draft.usage = usageOf(record.usage) ?? draft.usage;
+      return;
+    }
+
+    case "message_end": {
+      const message = record.message as Json | undefined;
+      if (message === undefined) return;
+      // The agent echoes the operator's message too; it is already stored from the `in` frame.
+      if (str(message.role) !== "assistant") return;
+      const { text, thinking } = contentOf(message.content);
+      const id = draft.message ?? `m${offset}`;
+      // A message that says nothing is not shown: a tool call's message has no text, and a reply
+      // that failed has none either. Its deltas still go, so they do not outlive their message.
+      if (text !== "" || thinking !== undefined) {
+        draft.events.push({
+          ts,
+          event: {
+            type: "message",
+            id,
+            role: "assistant",
+            text,
+            ...(thinking === undefined ? {} : { thinking }),
+          },
+        });
+      }
+      draft.coalesce.push(id);
+      delete draft.message;
+      // pi's usage is per assistant response, so a turn's numbers are the sum of its messages'.
+      draft.usage = addUsage(draft.usage, usageOf(message.usage) ?? usageOf(record.usage));
+      const stop = str(message.stopReason);
+      const failure = str(message.errorMessage);
+      if (stop === "error") {
+        draft.events.push({
+          ts,
+          event: { type: "notice", level: "error", message: failure ?? "the turn failed" },
+        });
+      } else if (stop === "length") {
+        draft.events.push({
+          ts,
+          event: {
+            type: "notice",
+            level: "warning",
+            message: "the reply was cut off at the limit",
+          },
+        });
+      }
+      return;
+    }
+
+    case "tool_execution_start": {
+      const id = str(record.toolCallId);
+      if (id === undefined) return;
+      draft.events.push({
+        ts,
+        event: {
+          type: "tool",
+          id,
+          name: str(record.toolName) ?? "tool",
+          status: "running",
+          ...(record.args === undefined ? {} : { args: record.args }),
+        },
+      });
+      return;
+    }
+
+    case "tool_execution_update": {
+      const id = str(record.toolCallId);
+      if (id === undefined) return;
+      const progress = subagentsOf(record.partialResult);
+      if (progress === undefined) return;
+      // A subagent extension sends the same snapshot several times a second; store one.
+      const serialized = JSON.stringify(progress);
+      if (draft.subagents[id] === serialized) return;
+      draft.subagents[id] = serialized;
+      draft.events.push({
+        ts,
+        event: {
+          type: "tool",
+          id,
+          name: str(record.toolName) ?? "tool",
+          status: "running",
+          subagents: progress,
+        },
+      });
+      return;
+    }
+
+    case "tool_execution_end": {
+      const id = str(record.toolCallId);
+      if (id === undefined) return;
+      delete draft.subagents[id];
+      const name = str(record.toolName) ?? "tool";
+      const subagents = subagentsOf(record.result);
+      const todos = todosOf(name, record.result);
+      draft.events.push({
+        ts,
+        event: {
+          type: "tool",
+          id,
+          name,
+          status: record.isError === true ? "error" : "ok",
+          result: contentOf(resultContent(record.result)).text,
+          ...(typeof record.durationMs === "number" ? { durationMs: record.durationMs } : {}),
+          ...(subagents === undefined ? {} : { subagents }),
+          ...(todos === undefined ? {} : { todos }),
+        },
+      });
+      return;
+    }
+
+    case "extension_ui_request": {
+      onDialog(draft, record, ts);
+      return;
+    }
+
+    case "agent_end": {
+      // pi's own docs: a low-level run ending is not the turn ending. Retries, overflow recovery,
+      // compaction, steering and follow-up work can all continue, so `idle` here would tell a
+      // client the session takes input when pi will refuse it.
+      if (record.willRetry !== true) return;
+      draft.events.push({
+        ts,
+        event: { type: "notice", level: "warning", message: "the run ended and will be retried" },
+      });
+      return;
+    }
+
+    case "agent_settled": {
+      if (draft.usage !== undefined) {
+        draft.events.push({ ts, event: draft.usage });
+        delete draft.usage;
+      }
+      if (record.aborted === true) {
+        draft.events.push({
+          ts,
+          event: { type: "notice", level: "info", message: "the turn was aborted" },
+        });
+      }
+      if (draft.status === "idle") return;
+      draft.status = "idle";
+      draft.events.push({ ts, event: { type: "status", status: "idle" } });
+      return;
+    }
+
+    case "auto_retry_start": {
+      const reason = str(record.errorMessage) ?? str(record.reason);
+      draft.events.push({
+        ts,
+        event: {
+          type: "notice",
+          level: "warning",
+          message: reason === undefined ? "the agent is retrying the run" : `retrying: ${reason}`,
+        },
+      });
+      return;
+    }
+
+    case "auto_retry_end": {
+      const error = str(record.finalError);
+      if (error === undefined) return;
+      draft.events.push({ ts, event: { type: "notice", level: "error", message: error } });
+      return;
+    }
+
+    case "thinking_level_changed": {
+      const level = str(record.level);
+      if (level === undefined) return;
+      draft.events.push({
+        ts,
+        event: { type: "status", status: draft.status, detail: `thinking level ${level}` },
+      });
+      return;
+    }
+
+    case "session_info_changed": {
+      const name = str(record.name);
+      if (name === undefined) return;
+      draft.events.push({
+        ts,
+        event: { type: "status", status: draft.status, detail: `named ${name}` },
+      });
+      return;
+    }
+
+    case "response": {
+      // A refused command: the input is in the log, so the refusal has to be too, or the transcript
+      // shows an operator message the agent never took.
+      if (record.success === false) {
+        const error = str(record.error) ?? "the agent refused that";
+        draft.events.push({ ts, event: { type: "notice", level: "warning", message: error } });
+        return;
+      }
+      // `get_session_stats` is the only reply that is part of the transcript: context pressure.
+      if (record.command !== "get_session_stats") return;
+      const used = (record.data as Json | undefined)?.contextUsage as Json | undefined;
+      const tokens = num(used?.tokens);
+      const window = num(used?.contextWindow);
+      if (tokens === undefined || window === undefined) return;
+      draft.events.push({ ts, event: { type: "context", used: tokens, window } });
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
+/**
+ * `extension_ui_request`. The four dialog methods are cards the console can answer, because pi
+ * accepts a value or `cancelled` for each of them (ADR 0023). `notify` is a notice; the
+ * fire-and-forget setters are live state the hub shows elsewhere, so they are not events.
+ */
+function onDialog(draft: Draft, record: Json, ts: number): void {
+  const method = str(record.method);
+  const id = str(record.id);
+  if (method === undefined || id === undefined) return;
+
+  if (method === "notify") {
+    const level = str(record.notifyType);
+    draft.events.push({
+      ts,
+      event: {
+        type: "notice",
+        level: level === "warning" || level === "error" ? level : "info",
+        message: str(record.message) ?? "",
+      },
+    });
+    return;
+  }
+
+  // Fire-and-forget: live state the hub shows elsewhere (composer, footer, title), or nothing.
+  if (
+    method === "setStatus" ||
+    method === "setWidget" ||
+    method === "setTitle" ||
+    method === "set_editor_text"
+  ) {
+    return;
+  }
+
+  if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor") {
+    // A method this build does not know: reported, not answerable, which is the honest state.
+    const unknownTitle = str(record.title);
+    draft.events.push({
+      ts,
+      event: {
+        type: "desk-prompt",
+        id,
+        kind: "custom",
+        ...(unknownTitle === undefined ? {} : { title: unknownTitle }),
+      },
+    });
+    return;
+  }
+
+  const options = Array.isArray(record.options)
+    ? record.options.map((option) => ({ value: String(option), label: String(option) }))
+    : undefined;
+  const timeoutMs = num(record.timeout);
+  const placeholder = str(record.placeholder);
+  const prefill = str(record.prefill);
+  const message = str(record.message);
+  const title = str(record.title);
+
+  draft.events.push({
+    ts,
+    event: {
+      type: "permission",
+      id,
+      kind: method,
+      title: title ?? method,
+      ...(message === undefined ? {} : { message }),
+      ...(options === undefined ? {} : { options }),
+      ...(placeholder === undefined ? {} : { placeholder }),
+      ...(prefill === undefined ? {} : { prefill }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    },
+  });
+}
+
+/** The text and reasoning of a finished message, in the order pi put them. */
+function contentOf(content: unknown): { text: string; thinking?: string } {
+  if (typeof content === "string") return { text: content };
+  if (!Array.isArray(content)) return { text: "" };
+  const text: string[] = [];
+  const thinking: string[] = [];
+  for (const block of content) {
+    if (typeof block === "string") {
+      text.push(block);
+      continue;
+    }
+    if (typeof block !== "object" || block === null) continue;
+    const typed = block as Json;
+    if (typed.type === "text" && typeof typed.text === "string") text.push(typed.text);
+    if (typed.type === "thinking" && typeof typed.thinking === "string") {
+      thinking.push(typed.thinking);
+    }
+  }
+  return {
+    text: text.join("\n"),
+    ...(thinking.length === 0 ? {} : { thinking: thinking.join("\n") }),
+  };
+}
+
+/** What a tool printed: its result's text blocks, not its details. */
+function resultContent(result: unknown): unknown {
+  if (typeof result !== "object" || result === null) return result;
+  return (result as Json).content;
+}
+
+/**
+ * The subagents a call is running, from a subagent extension's `details.progress`. Absent when the
+ * result carries no progress at all, so a normal tool call is not given an empty list.
+ */
+function subagentsOf(result: unknown): SubagentInfo[] | undefined {
+  const details = detailsOf(result);
+  const progress = details?.progress;
+  if (!Array.isArray(progress)) return undefined;
+  return progress.map((entry) => {
+    const item = (typeof entry === "object" && entry !== null ? entry : {}) as Json;
+    const info: SubagentInfo = {
+      agent: str(item.agent) ?? "agent",
+      status: str(item.status) ?? "running",
+    };
+    const tool = str(item.currentTool);
+    if (tool !== undefined) info.tool = tool;
+    if (item.currentToolArgs !== undefined) info.toolArgs = summarizeArgs(item.currentToolArgs);
+    const toolCount = num(item.toolCount);
+    if (toolCount !== undefined) info.toolCount = toolCount;
+    const tokens = num(item.tokens);
+    if (tokens !== undefined) info.tokens = tokens;
+    const durationMs = num(item.durationMs);
+    if (durationMs !== undefined) info.durationMs = durationMs;
+    const output = Array.isArray(item.recentOutput)
+      ? item.recentOutput.filter((line): line is string => typeof line === "string").join("\n")
+      : undefined;
+    if (output !== undefined && output !== "") info.output = output;
+    const activity = str(item.activity);
+    if (activity !== undefined) info.activity = activity;
+    return info;
+  });
+}
+
+/**
+ * The agent's to-do list, from the `todo` tool's `details.tasks`. Only that tool: another tool can
+ * carry a `tasks` field that is not a list a person edits, and an empty one would clear the card.
+ */
+function todosOf(toolName: string, result: unknown): TodoItem[] | undefined {
+  if (toolName !== "todo") return undefined;
+  const tasks = detailsOf(result)?.tasks;
+  if (!Array.isArray(tasks)) return undefined;
+  const todos: TodoItem[] = [];
+  for (const entry of tasks) {
+    const item = (typeof entry === "object" && entry !== null ? entry : {}) as Json;
+    const subject = str(item.subject);
+    const status = str(item.status);
+    if (subject === undefined || status === undefined || status === "deleted") continue;
+    if (status !== "pending" && status !== "in_progress" && status !== "completed") continue;
+    todos.push({ subject, status });
+  }
+  return todos;
+}
+
+function detailsOf(result: unknown): Json | undefined {
+  if (typeof result !== "object" || result === null) return undefined;
+  const details = (result as Json).details;
+  return typeof details === "object" && details !== null ? (details as Json) : undefined;
+}
+
+function usageOf(value: unknown): Extract<SessionEvent, { type: "usage" }> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const usage = value as Json;
+  const input = num(usage.input);
+  const output = num(usage.output);
+  if (input === undefined && output === undefined) return undefined;
+  const cost = usage.cost as Json | undefined;
+  const costUsd = num(cost?.total);
+  return {
+    type: "usage",
+    ...(input === undefined ? {} : { input }),
+    ...(output === undefined ? {} : { output }),
+    ...(costUsd === undefined ? {} : { costUsd }),
+  };
+}
+
+/** A turn's usage: every message's numbers, added up. */
+function addUsage(
+  total: Extract<SessionEvent, { type: "usage" }> | undefined,
+  next: Extract<SessionEvent, { type: "usage" }> | undefined,
+): Extract<SessionEvent, { type: "usage" }> | undefined {
+  if (next === undefined) return total;
+  if (total === undefined) return next;
+  const input = (total.input ?? 0) + (next.input ?? 0);
+  const output = (total.output ?? 0) + (next.output ?? 0);
+  // Money, so not the float noise of adding 0.1 and 0.2.
+  const costUsd = Math.round(((total.costUsd ?? 0) + (next.costUsd ?? 0)) * 1e6) / 1e6;
+  return {
+    type: "usage",
+    ...(input === 0 ? {} : { input }),
+    ...(output === 0 ? {} : { output }),
+    ...(costUsd === 0 ? {} : { costUsd }),
+  };
+}
+
+function parse(line: string): Json | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null ? (value as Json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function clip(text: string): string {
+  return text.length <= MAX_RAW_CHARS ? text : `${text.slice(0, MAX_RAW_CHARS)}…`;
+}

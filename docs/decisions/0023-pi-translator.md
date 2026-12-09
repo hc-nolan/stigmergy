@@ -1,6 +1,6 @@
 # 0023. The pi translator: raw frames into events
 
-Status: accepted · 2026-12-08
+Status: accepted · 2026-12-08 · its turn-end rule is refined by [0024](0024-coalesce-per-message.md)
 
 ## Context
 

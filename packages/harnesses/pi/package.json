@@ -2,11 +2,20 @@
   "name": "@stigmergy-dev/harness-pi",
   "version": "0.0.0",
   "private": true,
-  "description": "The pi harness.",
+  "description": "The pi harness: capabilities and the translator from its frames.",
   "license": "Apache-2.0",
   "type": "module",
   "exports": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stigmergy-dev/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@stigmergy-dev/hostd": "workspace:*",
+    "@stigmergy-dev/testing": "workspace:*",
+    "@types/node": "^26.6.11",
+    "vitest": "5.1.2"
   }
 }
