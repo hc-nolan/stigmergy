@@ -230,6 +230,27 @@ describe("translating a batch", () => {
     db.close();
   });
 
+  it("coalesces several messages a batched driver closed at once", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, delta("one", "m1"));
+    log.append(session.id, delta("two", "m2"));
+
+    const stored = log.commit(
+      session.id,
+      [
+        { event: { type: "message", id: "m1", role: "assistant", text: "one" } },
+        { event: { type: "message", id: "m2", role: "assistant", text: "two" } },
+      ],
+      { coalesce: ["m1", "m2"] },
+    );
+    expect(stored.map((event) => event.type)).toEqual(["message", "message"]);
+    expect(log.page({ sessionId: session.id }).events.map((event) => event.type)).toEqual([
+      "message",
+      "message",
+    ]);
+    db.close();
+  });
+
   it("clears a session and rewinds the offset, so reindex can reproduce it", () => {
     const { log, session, db } = fresh();
     log.commit(session.id, [{ event: said("the first pass") }], { rawOffset: 700 });
@@ -341,6 +362,19 @@ describe("searching", () => {
     expect(log.search(session.id, "clean")).toHaveLength(1);
     expect(log.search(session.id, "refused")).toHaveLength(1);
     expect(log.search(session.id, "absent")).toHaveLength(0);
+    db.close();
+  });
+
+  it("finds a stderr line, but indexes only the head of a very long one", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, {
+      type: "raw",
+      stream: "stderr",
+      text: `Warning: extension failed to load\n${"noise ".repeat(1000)}TAILMARK`,
+    });
+    // The line a person needs is findable; the megabytes after it are in the event, not the index.
+    expect(log.search(session.id, "extension failed")).toHaveLength(1);
+    expect(log.search(session.id, "TAILMARK")).toHaveLength(0);
     db.close();
   });
 

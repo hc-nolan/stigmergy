@@ -1,0 +1,683 @@
+import type { RawChunk, RawRecord, SessionEvent } from "@stigmergy-dev/protocol";
+import { describe, expect, it } from "vitest";
+import {
+  initialTranslateState,
+  type TranslatedEvent,
+  type TranslateState,
+  translate,
+} from "../src/index.ts";
+
+// The translator as what it is: a pure function over records. Every test feeds frames and reads
+// events; nothing here spawns an agent or reads a clock.
+
+function record(kind: "in" | "out" | "err", value: unknown, ts = 1000): RawRecord {
+  return {
+    ts,
+    dir: kind,
+    data: typeof value === "string" ? value : JSON.stringify(value),
+  };
+}
+
+function chunk(offset: number, value: RawRecord): RawChunk {
+  return { offset, next: offset + 40, record: value };
+}
+
+interface Run {
+  events: TranslatedEvent[];
+  coalesce: string[][];
+  state: TranslateState;
+}
+
+function run(chunks: RawChunk[], state: TranslateState = initialTranslateState()): Run {
+  const events: TranslatedEvent[] = [];
+  const coalesce: string[][] = [];
+  let current = state;
+  for (const item of chunks) {
+    const translation = translate(current, item);
+    events.push(...translation.events);
+    if (translation.coalesce !== undefined) coalesce.push(translation.coalesce);
+    current = translation.state;
+  }
+  return { events, coalesce, state: current };
+}
+
+const lines = (events: TranslatedEvent[]): SessionEvent[] => events.map((item) => item.event);
+const types = (events: TranslatedEvent[]): string[] => lines(events).map((event) => event.type);
+
+describe("a turn", () => {
+  it("echoes the prompt the hub wrote, before the agent answers", () => {
+    const { events } = run([
+      chunk(0, record("in", { type: "prompt", message: "hello there" })),
+      chunk(40, record("out", { type: "turn_start" })),
+    ]);
+
+    const [message, status] = lines(events);
+    expect(message).toEqual({ type: "message", id: "u0", role: "user", text: "hello there" });
+    expect(status).toMatchObject({ type: "status", status: "running", since: 1000 });
+  });
+
+  it("streams deltas into the message its message_end writes", () => {
+    const { events, coalesce } = run([
+      chunk(
+        0,
+        record("out", { type: "message_start", message: { role: "assistant", content: [] } }),
+      ),
+      chunk(
+        40,
+        record("out", {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "Hello " },
+        }),
+      ),
+      chunk(
+        80,
+        record("out", {
+          type: "message_update",
+          assistantMessageEvent: { type: "thinking_delta", delta: "hmm" },
+        }),
+      ),
+      chunk(
+        120,
+        record("out", {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: "hmm" },
+              { type: "text", text: "Hello world" },
+            ],
+            usage: { input: 100, output: 12, cost: { total: 0.5 } },
+          },
+        }),
+      ),
+      chunk(160, record("out", { type: "agent_end", messages: [], willRetry: false })),
+      chunk(200, record("out", { type: "agent_settled", aborted: false })),
+    ]);
+
+    const [delta, thinking] = lines(events);
+    expect(delta).toEqual({ type: "delta", messageId: "m0", text: "Hello " });
+    expect(thinking).toEqual({ type: "thinking", messageId: "m0", text: "hmm" });
+
+    expect(coalesce).toEqual([["m0"]]);
+    expect(lines(events)).toContainEqual({
+      type: "message",
+      id: "m0",
+      role: "assistant",
+      text: "Hello world",
+      thinking: "hmm",
+    });
+    // The turn's numbers land when the turn settles, not per message.
+    expect(lines(events)).toContainEqual({
+      type: "usage",
+      input: 100,
+      output: 12,
+      costUsd: 0.5,
+    });
+    expect(lines(events).at(-1)).toEqual({ type: "status", status: "idle" });
+  });
+
+  it("opens the message at its first delta when message_start never arrived", () => {
+    const { events, coalesce } = run([
+      chunk(
+        40,
+        record("out", {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "no start" },
+        }),
+      ),
+      chunk(
+        80,
+        record("out", { type: "message_end", message: { role: "assistant", content: "no start" } }),
+      ),
+    ]);
+
+    expect(lines(events)[0]).toEqual({ type: "delta", messageId: "m40", text: "no start" });
+    expect(lines(events)[1]).toMatchObject({ type: "message", id: "m40", text: "no start" });
+    expect(coalesce).toEqual([["m40"]]);
+  });
+
+  it("stays running after agent_end, which is a low-level run and not the turn", () => {
+    const { events } = run([
+      chunk(0, record("out", { type: "agent_start" })),
+      chunk(40, record("out", { type: "turn_start" })),
+      chunk(80, record("out", { type: "agent_end", messages: [], willRetry: false })),
+    ]);
+
+    // One running status: pi emits both starts, and both would be permanent rows.
+    expect(types(events)).toEqual(["status"]);
+    expect(lines(events)[0]).toMatchObject({ type: "status", status: "running" });
+  });
+
+  it("says so when a run is retried, and settles the turn only on agent_settled", () => {
+    const { events } = run([
+      chunk(0, record("out", { type: "turn_start" })),
+      chunk(40, record("out", { type: "agent_end", messages: [], willRetry: true })),
+      chunk(80, record("out", { type: "auto_retry_start", errorMessage: "529 overloaded" })),
+      chunk(120, record("out", { type: "auto_retry_end", success: false, finalError: "gave up" })),
+      chunk(160, record("out", { type: "agent_settled", aborted: false })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      expect.objectContaining({ type: "status", status: "running" }),
+      { type: "notice", level: "warning", message: "the run ended and will be retried" },
+      { type: "notice", level: "warning", message: "retrying: 529 overloaded" },
+      { type: "notice", level: "error", message: "gave up" },
+      { type: "status", status: "idle" },
+    ]);
+  });
+
+  it("does not show an empty message, and explains why a reply failed", () => {
+    const toolOnly = run([
+      chunk(
+        0,
+        record("out", {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", name: "bash" }],
+            stopReason: "toolUse",
+          },
+        }),
+      ),
+    ]);
+    // Nothing to read, so nothing is written — but its deltas still go with the id.
+    expect(toolOnly.events).toEqual([]);
+    expect(toolOnly.coalesce).toEqual([["m0"]]);
+
+    const failed = run([
+      chunk(
+        0,
+        record("out", {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [],
+            stopReason: "error",
+            errorMessage: "529 overloaded",
+          },
+        }),
+      ),
+    ]);
+    expect(lines(failed.events)).toEqual([
+      { type: "notice", level: "error", message: "529 overloaded" },
+    ]);
+  });
+
+  it("adds up the turn's usage across its messages", () => {
+    const message = (usage: unknown) =>
+      record("out", {
+        type: "message_end",
+        message: { role: "assistant", content: "ok", usage },
+      });
+    const { events } = run([
+      chunk(0, message({ input: 10, output: 2, cost: { total: 0.1 } })),
+      chunk(40, message({ input: 5, output: 3, cost: { total: 0.2 } })),
+      chunk(80, record("out", { type: "agent_settled" })),
+    ]);
+
+    expect(lines(events)).toContainEqual({ type: "usage", input: 15, output: 5, costUsd: 0.3 });
+  });
+
+  it("does not store the agent's echo of the user's message", () => {
+    const { events } = run([
+      chunk(0, record("out", { type: "message_start", message: { role: "user", content: "hi" } })),
+      chunk(40, record("out", { type: "message_end", message: { role: "user", content: "hi" } })),
+    ]);
+    expect(events).toEqual([]);
+  });
+});
+
+describe("tools", () => {
+  it("announces a call with its args and settles it with its result", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "tool_execution_start",
+          toolCallId: "t1",
+          toolName: "bash",
+          args: { command: "ls" },
+        }),
+      ),
+      chunk(
+        40,
+        record("out", {
+          type: "tool_execution_end",
+          toolCallId: "t1",
+          toolName: "bash",
+          result: { content: [{ type: "text", text: "a.txt" }] },
+          isError: false,
+          durationMs: 12,
+        }),
+      ),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "tool", id: "t1", name: "bash", status: "running", args: { command: "ls" } },
+      {
+        type: "tool",
+        id: "t1",
+        name: "bash",
+        status: "ok",
+        result: "a.txt",
+        durationMs: 12,
+      },
+    ]);
+  });
+
+  it("reports a failed call as an error", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "tool_execution_end",
+          toolCallId: "t1",
+          toolName: "bash",
+          result: { content: [{ type: "text", text: "boom" }] },
+          isError: true,
+        }),
+      ),
+    ]);
+    expect(lines(events)[0]).toMatchObject({ type: "tool", status: "error", result: "boom" });
+  });
+
+  it("stores a repeated subagent snapshot once", () => {
+    const snapshot = (tokens: number) =>
+      record("out", {
+        type: "tool_execution_update",
+        toolCallId: "s1",
+        toolName: "subagent",
+        partialResult: {
+          content: [{ type: "text", text: "(running...)" }],
+          details: {
+            progress: [
+              {
+                agent: "scout",
+                status: "running",
+                currentTool: "bash",
+                currentToolArgs: { command: "ls /tmp" },
+                toolCount: 2,
+                tokens,
+                durationMs: 3000,
+                recentOutput: ["exploring", "/tmp"],
+              },
+            ],
+          },
+        },
+      });
+
+    const { events } = run([
+      chunk(0, snapshot(1200)),
+      chunk(40, snapshot(1200)),
+      chunk(80, snapshot(2100)),
+    ]);
+    const toolEvents = lines(events);
+    expect(toolEvents).toHaveLength(2);
+    expect(toolEvents[0]).toMatchObject({
+      type: "tool",
+      id: "s1",
+      status: "running",
+      subagents: [
+        {
+          agent: "scout",
+          status: "running",
+          tool: "bash",
+          toolArgs: '{"command":"ls /tmp"}',
+          toolCount: 2,
+          tokens: 1200,
+          durationMs: 3000,
+          output: "exploring\n/tmp",
+        },
+      ],
+    });
+    expect(toolEvents[1]).toMatchObject({ subagents: [{ tokens: 2100 }] });
+  });
+
+  it("takes the plan from the todo tool, and not from another tool's tasks", () => {
+    const result = (tasks: unknown) => ({
+      type: "tool_execution_end",
+      toolCallId: "x1",
+      toolName: "todo",
+      result: { content: [{ type: "text", text: "ok" }], details: { tasks } },
+      isError: false,
+    });
+
+    const plan = run([
+      chunk(
+        0,
+        record(
+          "out",
+          result([
+            { subject: "read the code", status: "completed" },
+            { subject: "write the fix", status: "in_progress" },
+            { subject: "dropped", status: "deleted" },
+          ]),
+        ),
+      ),
+    ]);
+    expect(lines(plan.events)[0]).toMatchObject({
+      todos: [
+        { subject: "read the code", status: "completed" },
+        { subject: "write the fix", status: "in_progress" },
+      ],
+    });
+
+    const cleared = run([chunk(0, record("out", result([])))]);
+    expect(lines(cleared.events)[0]).toMatchObject({ todos: [] });
+
+    // A different tool with an empty `tasks` field is not a plan the operator edits.
+    const other = run([
+      chunk(
+        0,
+        record("out", {
+          type: "tool_execution_end",
+          toolCallId: "w1",
+          toolName: "weather",
+          result: { content: [], details: { tasks: [] } },
+          isError: false,
+        }),
+      ),
+    ]);
+    expect(lines(other.events)[0]).not.toHaveProperty("todos");
+  });
+});
+
+describe("dialogs and notices", () => {
+  it("gives each dialog method the card that can answer it", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "extension_ui_request",
+          id: "ui1",
+          method: "select",
+          title: "Allow dangerous command?",
+          options: ["Allow", "Block"],
+          timeout: 10000,
+        }),
+      ),
+      chunk(
+        40,
+        record("out", {
+          type: "extension_ui_request",
+          id: "ui2",
+          method: "editor",
+          title: "Edit some text",
+          prefill: "Line 1",
+        }),
+      ),
+      chunk(
+        80,
+        record("out", {
+          type: "extension_ui_request",
+          id: "ui3",
+          method: "notify",
+          message: "Command blocked",
+          notifyType: "warning",
+        }),
+      ),
+      chunk(120, record("out", { type: "extension_ui_request", id: "ui4", method: "setStatus" })),
+      chunk(
+        140,
+        record("out", { type: "extension_ui_request", id: "ui6", method: "set_editor_text" }),
+      ),
+      chunk(
+        160,
+        record("out", {
+          type: "extension_ui_request",
+          id: "ui5",
+          method: "hologram",
+          title: "New",
+        }),
+      ),
+    ]);
+
+    expect(lines(events)).toEqual([
+      {
+        type: "permission",
+        id: "ui1",
+        kind: "select",
+        title: "Allow dangerous command?",
+        options: [
+          { value: "Allow", label: "Allow" },
+          { value: "Block", label: "Block" },
+        ],
+        timeoutMs: 10000,
+      },
+      { type: "permission", id: "ui2", kind: "editor", title: "Edit some text", prefill: "Line 1" },
+      { type: "notice", level: "warning", message: "Command blocked" },
+      // setStatus is live state, not a transcript line; an unknown method is reported.
+      { type: "desk-prompt", id: "ui5", kind: "custom", title: "New" },
+    ]);
+  });
+
+  it("stores the operator's answer from the input, not the agent's echo", () => {
+    const { events } = run([
+      chunk(0, record("in", { type: "extension_ui_response", id: "ui1", value: "Allow" })),
+      chunk(40, record("in", { type: "extension_ui_response", id: "ui2", cancelled: true })),
+      chunk(80, record("in", { type: "extension_ui_response", id: "ui3", confirmed: false })),
+      chunk(120, record("out", { type: "extension_ui_response", id: "ui1", value: "Allow" })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "permission-resolved", id: "ui1", decision: "Allow" },
+      { type: "permission-resolved", id: "ui2", decision: "cancelled" },
+      { type: "permission-resolved", id: "ui3", decision: "declined" },
+    ]);
+  });
+});
+
+describe("the rest of the log", () => {
+  it("keeps stderr as a raw line, and says so when the agent failed", () => {
+    const { events } = run([
+      chunk(0, record("err", "Warning: an extension failed to load", 5)),
+      chunk(40, { ts: 6, exit: { code: 0, signal: null } }),
+      chunk(80, { ts: 7, exit: { code: 2, signal: null } }),
+    ]);
+
+    expect(lines(events)[0]).toEqual({
+      type: "raw",
+      stream: "stderr",
+      text: "Warning: an extension failed to load",
+    });
+    expect(lines(events).filter((event) => event.type === "notice")).toEqual([
+      { type: "notice", level: "error", message: "the agent exited with code 2" },
+    ]);
+    expect(types(events).filter((type) => type === "status")).toEqual(["status", "status"]);
+  });
+
+  it("reports context pressure and a thinking level as they are reported", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: 4,
+          command: "get_session_stats",
+          success: true,
+          data: { contextUsage: { tokens: 1200, contextWindow: 200000 } },
+        }),
+      ),
+      chunk(40, record("out", { type: "thinking_level_changed", level: "low" })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "context", used: 1200, window: 200000 },
+      { type: "status", status: "starting", detail: "thinking level low" },
+    ]);
+  });
+
+  it("joins a frame split across records, text or base64", () => {
+    const line = JSON.stringify({
+      type: "extension_ui_request",
+      id: "ui1",
+      method: "notify",
+      message: "split",
+    });
+    const half = Math.floor(line.length / 2);
+    const { events } = run([
+      chunk(0, { ts: 1, dir: "out", data: line.slice(0, half), more: true }),
+      chunk(40, { ts: 1, dir: "out", data: line.slice(half) }),
+      chunk(80, {
+        ts: 2,
+        dir: "err",
+        data: Buffer.from("second line").toString("base64"),
+        encoding: "base64",
+        more: true,
+      }),
+      chunk(120, {
+        ts: 2,
+        dir: "err",
+        data: Buffer.from(" kept").toString("base64"),
+        encoding: "base64",
+      }),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "notice", level: "info", message: "split" },
+      { type: "raw", stream: "stderr", text: "second line kept" },
+    ]);
+  });
+
+  it("holds the offset back while a frame is still arriving", () => {
+    const line = JSON.stringify({ type: "extension_ui_request", id: "ui1", method: "notify" });
+    const half = Math.floor(line.length / 2);
+
+    const first = translate(
+      initialTranslateState(),
+      chunk(0, {
+        ts: 1,
+        dir: "out",
+        data: line.slice(0, half),
+        more: true,
+      }),
+    );
+    // Persisting 40 would resume in the middle of a line; the part's own offset is the boundary.
+    expect(first.safeOffset).toBe(0);
+    expect(first.events).toEqual([]);
+
+    const second = translate(first.state, chunk(40, { ts: 1, dir: "out", data: line.slice(half) }));
+    // The frame is whole now, so the record's own `next` is a boundary again.
+    expect(second.safeOffset).toBe(80);
+    expect(second.events).toHaveLength(1);
+  });
+
+  it("holds a frame that completed after one still arriving", () => {
+    const longLine = JSON.stringify({
+      type: "extension_ui_request",
+      id: "ui1",
+      method: "notify",
+      message: "long",
+    });
+    const half = Math.floor(longLine.length / 2);
+    const stderr = record("err", "Warning: an extension failed to load", 2);
+
+    // The stderr line completes while the stdout frame is half-read. Emitting it now would leave a
+    // hole at offset 0 that a resume re-reads, so it waits behind the unfinished frame.
+    const opening = translate(
+      initialTranslateState(),
+      chunk(0, {
+        ts: 1,
+        dir: "out",
+        data: longLine.slice(0, half),
+        more: true,
+      }),
+    );
+    const interleaved = translate(opening.state, chunk(40, stderr));
+    expect(interleaved.events).toEqual([]);
+    // The offset was already 0 and stays there: a driver persists nothing, and a restart re-reads.
+    expect(interleaved.safeOffset).toBe(0);
+
+    // When the stdout frame completes, both frames are emitted in offset order.
+    const completed = translate(
+      interleaved.state,
+      chunk(80, { ts: 1, dir: "out", data: longLine.slice(half) }),
+    );
+    expect(completed.events.map((item) => item.event.type)).toEqual(["notice", "raw"]);
+    expect(completed.safeOffset).toBe(120);
+  });
+
+  it("releases what a half-written line blocked when the agent dies", () => {
+    const line = JSON.stringify({ type: "extension_ui_request", id: "ui1", method: "notify" });
+    const opening = translate(
+      initialTranslateState(),
+      chunk(0, {
+        ts: 1,
+        dir: "out",
+        data: line.slice(0, 10),
+        more: true,
+      }),
+    );
+    const interleaved = translate(opening.state, chunk(40, record("err", "Warning: died", 2)));
+    expect(interleaved.events).toEqual([]);
+
+    const exited = translate(
+      interleaved.state,
+      chunk(80, { ts: 3, exit: { code: 1, signal: null } }),
+    );
+    // The half-written line is not a frame; the stderr line behind it is, and the failure is said.
+    expect(exited.events.map((item) => item.event)).toEqual([
+      { type: "raw", stream: "stderr", text: "Warning: died" },
+      { type: "status", status: "exited" },
+      { type: "notice", level: "error", message: "the agent exited with code 1" },
+    ]);
+    expect(exited.safeOffset).toBe(120);
+  });
+
+  it("says when the agent refused a command the operator sent", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: 1,
+          command: "prompt",
+          success: false,
+          error: "agent is streaming",
+        }),
+      ),
+    ]);
+    expect(lines(events)).toEqual([
+      { type: "notice", level: "warning", message: "agent is streaming" },
+    ]);
+  });
+
+  it("reports a reply cut off at the limit, and an aborted turn", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "message_end",
+          message: { role: "assistant", content: "half a sen", stopReason: "length" },
+        }),
+      ),
+      chunk(40, record("out", { type: "agent_settled", aborted: true })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "message", id: "m0", role: "assistant", text: "half a sen" },
+      { type: "notice", level: "warning", message: "the reply was cut off at the limit" },
+      { type: "notice", level: "info", message: "the turn was aborted" },
+      { type: "status", status: "idle" },
+    ]);
+  });
+
+  it("translates the same log the same way twice, ids included", () => {
+    const chunks = [
+      chunk(0, record("in", { type: "prompt", message: "go" })),
+      chunk(40, record("out", { type: "message_start", message: { role: "assistant" } })),
+      chunk(
+        80,
+        record("out", {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "ok" },
+        }),
+      ),
+      chunk(
+        120,
+        record("out", { type: "message_end", message: { role: "assistant", content: "ok" } }),
+      ),
+    ];
+    expect(run(chunks)).toEqual(run(chunks));
+  });
+});
