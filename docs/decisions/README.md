@@ -28,7 +28,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0021](0021-hostd.md)                | hostd: one connection, no filesystem scoping, finished logs are read |
 | [0022](0022-seq-is-a-cursor.md)      | `seq` is a cursor, not a count: coalescing leaves gaps               |
 | [0023](0023-pi-translator.md)        | The pi translator: raw frames into events                            |
-| [0024](0024-coalesce-per-message.md) | The pi translator's boundaries are the ones pi names (proposed)      |
+| [0024](0024-coalesce-per-message.md) | The pi translator's boundaries are the ones pi names                 |
 
 New records copy this shape:
 

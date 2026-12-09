@@ -1,6 +1,6 @@
 # 0024. The pi translator's boundaries are the ones pi names
 
-Status: proposed · 2026-12-08 · refines [0023](0023-pi-translator.md)
+Status: accepted · 2026-12-08 · refines [0023](0023-pi-translator.md)
 
 ## Context
 
