@@ -104,15 +104,16 @@ work_item (id PK, repo_id, branch, ticket_ref, pr_ref, title, state, created_at,
 session   (id PK "<host>:<uuid>", host, harness, cwd, repo_id, work_item_id NULL,
            agent_session_id, model, status, raw_offset, created_at, ended_at, unread, …)
 event     (session_id, seq, ts, kind, payload JSON, PRIMARY KEY(session_id, seq))
-event_fts (FTS5 over the text of message/delta-coalesced/tool args+results/notice)
+event_fts (FTS5 over the text of message/delta-coalesced/tool args+results/notice/raw)
 ```
 
 - **`event` is the transcript, and it is never trimmed.** No in-memory ring, no history fill, no
   re-fetch from the agent. A client pages older events on scroll instead of receiving thousands at
   attach.
-- Streaming deltas are kept for live followers and **coalesced into their final `message` at turn
-  end** for storage and search. The deltas of a finished turn may be dropped after a few days. That
-  is the only compaction, and it loses nothing.
+- Streaming deltas are kept for live followers and **coalesced into their final `message` when that
+  message ends** for storage and search — not at turn end, because a turn with a tool call in it
+  finishes several messages (ADR 0024). The deltas go in the same transaction as the message that
+  replaces them, so the only compaction loses nothing.
 - **Work items are derived, never entered.** The branch comes from `git` in the session's cwd. A
   ticket comes from the branch name or a ticket key in the first prompt, through the tracker's
   `parseRef`. A pull request comes from the forge by branch. A session with none of these is simply

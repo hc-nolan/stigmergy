@@ -24,6 +24,9 @@ export const DEFAULT_PAGE = 100;
 /** A page is one request's worth of transcript, not a scrollback dump. */
 export const MAX_PAGE = 1000;
 
+/** How much of a `raw` line the search index keeps; the event itself holds the whole line. */
+export const MAX_INDEXED_RAW = 2000;
+
 interface EventRow {
   seq: number;
   ts: number;
@@ -95,13 +98,15 @@ export class EventLog {
         return this.insert(sessionId, entry.event, entry.ts ?? this.now(), seq);
       });
       if (options.coalesce !== undefined) {
-        this.deleteDeltas(sessionId, options.coalesce);
+        const coalesce =
+          typeof options.coalesce === "string" ? [options.coalesce] : options.coalesce;
+        for (const messageId of coalesce) this.deleteDeltas(sessionId, messageId);
         // A batch can stream the deltas it now closes. They are gone, so they are not reported as
         // stored: no follower will ever find those `seq`s in the log.
         stored = stored.filter(
           (event) =>
             (event.type !== "delta" && event.type !== "thinking") ||
-            event.messageId !== options.coalesce,
+            !coalesce.includes(event.messageId),
         );
       }
       if (options.rawOffset !== undefined) setRawOffset(this.db, sessionId, options.rawOffset);
@@ -247,8 +252,11 @@ export interface EventEntry {
 }
 
 export interface CommitOptions {
-  /** A message id whose deltas and thinking rows this batch replaces: a turn ending here. */
-  coalesce?: string;
+  /**
+   * Message ids whose deltas and thinking rows this batch replaces: every message that ended in it.
+   * A translator batch can hold more than one if a driver batches records.
+   */
+  coalesce?: string | readonly string[];
   /** The byte offset in the relay's raw log these events were translated from. */
   rawOffset?: number;
 }
@@ -262,7 +270,7 @@ export interface EndTurnOptions {
 
 /**
  * What a search can find in an event, or `undefined` for the kinds that have nothing to read. This
- * is the whole of the index: text a person typed or a tool printed.
+ * is the whole of the index: text a person typed, a tool printed, or the agent's stderr said.
  */
 export function searchTextOf(event: SessionEvent): string | undefined {
   switch (event.type) {
@@ -273,6 +281,12 @@ export function searchTextOf(event: SessionEvent): string | undefined {
       return event.text;
     case "notice":
       return event.message;
+    case "raw":
+      // A console line is searchable too: it is where a failing extension or MCP server says why.
+      // Clipped, because a line of build output can be megabytes of nothing in particular.
+      return event.text.length <= MAX_INDEXED_RAW
+        ? event.text
+        : event.text.slice(0, MAX_INDEXED_RAW);
     case "tool":
       return join([
         event.name,
@@ -301,5 +315,7 @@ export function ftsQuery(text: string): string | undefined {
     .filter((token) => /[\p{L}\p{N}]/u.test(token))
     .map((token) => `"${token.replaceAll('"', '""')}"`);
   if (tokens.length === 0) return undefined;
-  return tokens.join(" and ");
+  // Uppercase: FTS5's operators are AND/OR/NOT. A lowercase `and` is a search term, so a query
+  // for two words quietly required the word "and" as well.
+  return tokens.join(" AND ");
 }
