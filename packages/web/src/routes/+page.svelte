@@ -178,6 +178,10 @@ async function prompt(text: string): Promise<boolean> {
   .session {
     display: flex;
     flex-direction: column;
+    /* Both panes are row 2, under the banner: a phone shows one at a time and a desk shows the
+       two columns side by side. Without this the session pane auto-places into the banner's row,
+       where it has no fixed height and its own scroll has nothing to fill. */
+    grid-row: 2;
     min-height: 0;
     min-width: 0;
   }

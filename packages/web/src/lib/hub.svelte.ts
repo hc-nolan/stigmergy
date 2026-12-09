@@ -51,7 +51,13 @@ export class HubClient {
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
   #socket: WebSocket | undefined;
   #ids = 0;
-  readonly #pending = new Map<number, (reply: ClientReply) => void>();
+  /**
+   * The requests waiting for a reply, by the id this client minted. Held as objects rather than as
+   * bare functions so the reply is delivered by a named call, not by invoking whatever the hub's
+   * frame happened to look up (CodeQL's unvalidated-dynamic-method-call, and good hygiene either
+   * way: the value that answers is the one this side stored).
+   */
+  readonly #pending = new Map<number, { answer: (reply: ClientReply) => void }>();
 
   /** The transcript of a session, created empty on first use. */
   transcript(sessionId: SessionId): Transcript {
@@ -77,6 +83,19 @@ export class HubClient {
       socket.addEventListener("close", () => {
         this.connection = "closed";
         this.error ??= "The hub closed the connection.";
+        this.#socket = undefined;
+        // Nothing will answer a request in flight once the socket is gone, so settle them here.
+        // A caller that awaited one gets a refusal it can show (a composer that was sending stops
+        // sending) instead of a promise that never resolves.
+        const waiting = [...this.#pending.entries()];
+        this.#pending.clear();
+        for (const [id, entry] of waiting) {
+          entry.answer({
+            type: "error",
+            id,
+            error: { code: "failed", message: "the hub closed the connection" },
+          });
+        }
       });
       await new Promise<void>((resolve, reject) => {
         socket.addEventListener("open", () => resolve(), { once: true });
@@ -189,7 +208,7 @@ export class HubClient {
     this.#ids += 1;
     const id = this.#ids;
     const message = build(id);
-    const reply = new Promise<ClientReply>((resolve) => this.#pending.set(id, resolve));
+    const reply = new Promise<ClientReply>((answer) => this.#pending.set(id, { answer }));
     socket.send(JSON.stringify(message));
     return reply;
   }
@@ -214,10 +233,10 @@ export class HubClient {
       case "page":
       case "ok":
       case "error": {
-        const resolve = this.#pending.get(frame.id);
-        if (resolve !== undefined) {
+        const waiting = this.#pending.get(frame.id);
+        if (waiting !== undefined) {
           this.#pending.delete(frame.id);
-          resolve(frame);
+          waiting.answer(frame);
           return;
         }
         // No request is waiting for this one. A refusal of the `hello` carries id 0 and is the
