@@ -3,35 +3,35 @@
 Short records of choices that shape the code. Each one says what was decided, why, and what it costs.
 A decision changes through a new record that supersedes the old one, not by editing it.
 
-| #                                      | Decision                                                             |
-| -------------------------------------- | -------------------------------------------------------------------- |
-| [0001](0001-license.md)                | License: Apache-2.0                                                  |
-| [0002](0002-npm-scope.md)              | npm scope `@stigmergy-dev`, published as `@stigmergy-dev/cli`        |
-| [0003](0003-bundler.md)                | tsdown for single-file bundles; the file's hash is its version       |
-| [0004](0004-test-runner.md)            | Vitest for unit and component tests, Playwright for e2e              |
-| [0005](0005-lint-format.md)            | Biome for lint and format, svelte-check for Svelte                   |
-| [0006](0006-node-version.md)           | Node: 24 and later LTS lines                                         |
-| [0007](0007-typescript-version.md)     | TypeScript pinned to 6.0                                             |
-| [0008](0008-web-build.md)              | Web: SvelteKit with adapter-static, as a client-only SPA             |
-| [0009](0009-hostd-protocol.md)         | The hostd protocol: messages, versions, raw log and limits           |
-| [0010](0010-client-protocol.md)        | The hub ↔ client protocol: requests, replies and following           |
-| [0011](0011-content-hash.md)           | Content hashes are SHA-384, written `sha384-<hex>`                   |
-| [0012](0012-test-fakes.md)             | Test fakes: harnesses, an in-process hostd, and isolation            |
-| [0013](0013-ci-guards.md)              | CI guards: GitHub secret scanning, a literal denylist                |
-| [0014](0014-e2e-playwright.md)         | E2E in a Playwright container, as a user with no config              |
-| [0015](0015-node-26-floor.md)          | Node: the floor moves to 26                                          |
-| [0016](0016-typescript-7.md)           | TypeScript 7                                                         |
-| [0017](0017-delta-retention.md)        | A finished turn's deltas are deleted when its message is coalesced   |
-| [0018](0018-sqlite-binding.md)         | The hub's event log uses `node:sqlite`                               |
-| [0019](0019-hostd-local-run.md)        | On the operator's machine, hostd is the hub's detached child         |
-| [0020](0020-relay.md)                  | The relay: one detached process per session, in hostd's bundle       |
-| [0021](0021-hostd.md)                  | hostd: one connection, no filesystem scoping, finished logs are read |
-| [0022](0022-seq-is-a-cursor.md)        | `seq` is a cursor, not a count: coalescing leaves gaps               |
-| [0023](0023-pi-translator.md)          | The pi translator: raw frames into events                            |
-| [0024](0024-coalesce-per-message.md)   | The pi translator's boundaries are the ones pi names                 |
-| [0025](0025-driver-adoption.md)       | The hub's driver and adoption: translating a relay into the event log |
-| [0026](0026-hub-program-and-spawn.md) | The hub is a program, and the client can spawn a session              |
-| [0027](0027-a-checkpoint-is-a-pair.md) | A checkpoint is a pair: the raw offset and the last `seq`            |
+| #                                      | Decision                                                              |
+| -------------------------------------- | --------------------------------------------------------------------- |
+| [0001](0001-license.md)                | License: Apache-2.0                                                   |
+| [0002](0002-npm-scope.md)              | npm scope `@stigmergy-dev`, published as `@stigmergy-dev/cli`         |
+| [0003](0003-bundler.md)                | tsdown for single-file bundles; the file's hash is its version        |
+| [0004](0004-test-runner.md)            | Vitest for unit and component tests, Playwright for e2e               |
+| [0005](0005-lint-format.md)            | Biome for lint and format, svelte-check for Svelte                    |
+| [0006](0006-node-version.md)           | Node: 24 and later LTS lines                                          |
+| [0007](0007-typescript-version.md)     | TypeScript pinned to 6.0                                              |
+| [0008](0008-web-build.md)              | Web: SvelteKit with adapter-static, as a client-only SPA              |
+| [0009](0009-hostd-protocol.md)         | The hostd protocol: messages, versions, raw log and limits            |
+| [0010](0010-client-protocol.md)        | The hub ↔ client protocol: requests, replies and following            |
+| [0011](0011-content-hash.md)           | Content hashes are SHA-384, written `sha384-<hex>`                    |
+| [0012](0012-test-fakes.md)             | Test fakes: harnesses, an in-process hostd, and isolation             |
+| [0013](0013-ci-guards.md)              | CI guards: GitHub secret scanning, a literal denylist                 |
+| [0014](0014-e2e-playwright.md)         | E2E in a Playwright container, as a user with no config               |
+| [0015](0015-node-26-floor.md)          | Node: the floor moves to 26                                           |
+| [0016](0016-typescript-7.md)           | TypeScript 7                                                          |
+| [0017](0017-delta-retention.md)        | A finished turn's deltas are deleted when its message is coalesced    |
+| [0018](0018-sqlite-binding.md)         | The hub's event log uses `node:sqlite`                                |
+| [0019](0019-hostd-local-run.md)        | On the operator's machine, hostd is the hub's detached child          |
+| [0020](0020-relay.md)                  | The relay: one detached process per session, in hostd's bundle        |
+| [0021](0021-hostd.md)                  | hostd: one connection, no filesystem scoping, finished logs are read  |
+| [0022](0022-seq-is-a-cursor.md)        | `seq` is a cursor, not a count: coalescing leaves gaps                |
+| [0023](0023-pi-translator.md)          | The pi translator: raw frames into events                             |
+| [0024](0024-coalesce-per-message.md)   | The pi translator's boundaries are the ones pi names                  |
+| [0025](0025-driver-adoption.md)        | The hub's driver and adoption: translating a relay into the event log |
+| [0026](0026-hub-program-and-spawn.md)  | The hub is a program, and the client can spawn a session              |
+| [0027](0027-a-checkpoint-is-a-pair.md) | A checkpoint is a pair: the raw offset and the last `seq`             |
 
 New records copy this shape:
 
