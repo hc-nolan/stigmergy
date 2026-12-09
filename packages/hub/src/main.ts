@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The hub program (ADR 0026): open the database, ensure hostd is running, adopt sessions and serve
-// the web build plus the client WebSocket through `createHubServer`.
+// The hub program's entry (ADR 0026): parse argv, ensure a hostd is running and dial it, then serve.
+// The program itself is `program.ts`; this is only the part that is never anything but a process.
 //
 // It serves the built web package at `packages/web/build`, which does not exist until
 // `pnpm build:web` has run. Point `--web-root` elsewhere to serve a build you made already; without
@@ -8,27 +8,18 @@
 
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { contentHash } from "@stigmergy-dev/protocol";
 import { connectHostd } from "./host.ts";
-import { createHubServer, databasePath, EventLog, HarnessRegistry, openDatabase } from "./index.ts";
+import { type HubFlags, startHub } from "./program.ts";
 
 /** The workspace hostd entry this build spawns until the bundle install lands (ADR 0026 §1). */
 const WORKSPACE_HOSTD = resolve(import.meta.dirname, "..", "..", "hostd", "src", "main.ts");
 /** The built web package the hub serves by default. */
 const WORKSPACE_WEB = resolve(import.meta.dirname, "..", "..", "web", "build");
 
-interface Flags {
-  bind: string;
-  port: number;
-  token?: string;
-  webRoot: string;
-  host: string;
-  dataDir?: string;
-}
-
-function parseFlags(argv: string[]): Flags {
-  const flags: Flags = {
+function parseFlags(argv: string[]): HubFlags {
+  const flags: HubFlags = {
     bind: "127.0.0.1",
     port: 0,
     webRoot: WORKSPACE_WEB,
@@ -75,38 +66,23 @@ function parseFlags(argv: string[]): Flags {
 
 async function main(): Promise<void> {
   const flags = parseFlags(process.argv.slice(2));
-  // The default is `databasePath()` (data dir + hub.db); a `--data-dir` names the directory.
-  const dbPath = flags.dataDir === undefined ? databasePath() : join(flags.dataDir, "hub.db");
-  const db = openDatabase(dbPath);
-  const log = new EventLog(db);
   const hostdHash = await contentHash(readFileSync(WORKSPACE_HOSTD));
-  const hostdClient = await connectHostd({
+  const hostd = await connectHostd({
     hostdHash,
     hostdEntry: WORKSPACE_HOSTD,
   });
-  const hub = await createHubServer({
-    db,
-    log,
-    host: hostdClient,
-    registry: new HarnessRegistry(),
-    hostName: flags.host,
-    webRoot: flags.webRoot,
-    bind: flags.bind,
-    port: flags.port,
-    ...(flags.token === undefined ? {} : { token: flags.token }),
-  });
+  const { hub, close } = await startHub(flags, hostd);
 
   process.stdout.write(`stigmergy hub: ${hub.url} (host ${flags.host}, web ${flags.webRoot})\n`);
 
-  const close = async (): Promise<void> => {
-    await hub.close();
-    hostdClient.close();
-    db.close();
+  const stop = async (): Promise<void> => {
+    await close();
+    hostd.close();
     process.exit(0);
   };
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      void close();
+      void stop();
     });
   }
 }
