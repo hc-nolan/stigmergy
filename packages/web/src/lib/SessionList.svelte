@@ -31,6 +31,9 @@ let problem = $state<string | undefined>(undefined);
 function hint(session: SessionInfo): string {
   if (session.busy) return "working";
   if (session.waiting === true) return "waiting on you";
+  // An unread session is an answer that landed while the operator was elsewhere: the desk sorts on
+  // it, and opening the session is what reads it (ADR 0029).
+  if (session.unread === true) return "unread";
   return session.status;
 }
 
@@ -117,7 +120,12 @@ async function submit(): Promise<void> {
           data-testid="session-row"
           onclick={() => onopen(session.id)}
         >
-          <span class="title">{session.title}</span>
+          <span class="title">
+            {#if session.unread === true}
+              <span class="unread" data-testid="unread" role="img" aria-label="unread">●</span>
+            {/if}
+            {session.title}
+          </span>
           <span class="meta">{session.host} · {session.harness}</span>
           <span class="hint">{hint(session)}</span>
         </button>
@@ -127,6 +135,11 @@ async function submit(): Promise<void> {
 </aside>
 
 <style>
+  .unread {
+    color: var(--accent);
+    margin-right: 0.3rem;
+  }
+
   .sessions {
     display: flex;
     flex: 1 1 auto;

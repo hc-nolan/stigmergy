@@ -187,7 +187,10 @@ test("spawns a new session and drives a turn", async ({ page }, testInfo) => {
 
   const problems = watch(page);
   await page.goto("/");
-  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  // Whatever the hub already holds: this test adds one, and asserts the addition rather than a total
+  // another test's spawn could have changed.
+  const before = await page.getByTestId("session-row").count();
+  await expect(page.getByTestId("session-row")).toHaveCount(before);
 
   await page.getByTestId("new-session").click();
   const form = page.getByTestId("new-session-form");
@@ -197,8 +200,8 @@ test("spawns a new session and drives a turn", async ({ page }, testInfo) => {
   await form.getByTestId("cwd-input").fill(process.cwd());
   await form.getByTestId("spawn-button").click();
 
-  // The new session joins the seeded one, and opening it shows its empty transcript.
-  await expect(page.getByTestId("session-row")).toHaveCount(2);
+  // The new session joins the ones the hub already had, and opening it shows its empty transcript.
+  await expect(page.getByTestId("session-row")).toHaveCount(before + 1);
   await expect(page.getByTestId("transcript")).toBeVisible();
 
   const prompt = `${typed(testInfo.project.name)} spawned`;
@@ -210,6 +213,59 @@ test("spawns a new session and drives a turn", async ({ page }, testInfo) => {
   const card = page.getByTestId("permission-card").last();
   await card.getByRole("button", { name: "Allow" }).click();
   await expect(card.getByTestId("permission-decision")).toHaveText("Answered: Allow");
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+  expect(problems).toEqual([]);
+});
+
+test("queues what is typed during a turn, and edits or drops it", async ({ page }, testInfo) => {
+  // It spawns a session, which the shared hub keeps for whatever runs next: the wide project only,
+  // and it settles its own turn before it finishes.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  const problems = watch(page);
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  await form.getByTestId("cwd-input").fill(process.cwd());
+  await form.getByTestId("spawn-button").click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  // A turn in flight: the fake pi stops on its permission card.
+  const composer = page.getByTestId("composer");
+  await composer.fill(`${typed(testInfo.project.name)} first`);
+  await composer.press("Enter");
+  await expect(page.getByTestId("permission-card").last()).toBeVisible();
+
+  // Typed while the turn runs: the hub holds it rather than the agent, and it says so (ADR 0029).
+  const waiting = `${typed(testInfo.project.name)} waiting`;
+  await composer.fill(waiting);
+  await composer.press("Enter");
+  const queue = page.getByTestId("queue");
+  await expect(queue).toBeVisible();
+  await expect(queue).toContainText("1 message waiting");
+  await expect(page.getByTestId("queue-item")).toHaveCount(1);
+  await expect(queue).toContainText(waiting);
+  // Nothing was sent: the transcript has no such prompt, and it is not the agent's yet.
+  await expect(page.getByTestId("message-user").filter({ hasText: waiting })).toHaveCount(0);
+  // pi declares `steer`, so send-now is offered; a harness without it would not show the button.
+  await expect(page.getByTestId("queue-send-now")).toBeVisible();
+
+  // Edit it in place.
+  await page.getByTestId("queue-edit").click();
+  await page.getByTestId("queue-edit-input").fill(`${waiting}, edited`);
+  await page.getByTestId("queue-save").click();
+  await expect(queue).toContainText(`${waiting}, edited`);
+
+  // Drop it. The queue is the hub's own state, so the row goes without a word to the agent.
+  await page.getByTestId("queue-remove").click();
+  await expect(page.getByTestId("queue")).toHaveCount(0);
+  await expect(page.getByTestId("message-user").filter({ hasText: waiting })).toHaveCount(0);
+
+  // Settle the turn, so the session is not left running for whatever runs after this.
+  const card = page.getByTestId("permission-card").last();
+  await card.getByRole("button", { name: "Allow" }).click();
   await expect(page.getByTestId("session-status")).toHaveText("idle");
   expect(problems).toEqual([]);
 });

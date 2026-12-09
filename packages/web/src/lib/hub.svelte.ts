@@ -16,6 +16,7 @@ import {
   type HarnessName,
   type HubFrame,
   placeEvent,
+  type QueuedMessage,
   type SessionId,
   type SessionInfo,
   type StoredEvent,
@@ -53,6 +54,11 @@ export class HubClient {
   opened = $state<SessionId | undefined>(undefined);
 
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
+  /**
+   * What the operator has typed and the hub is holding, per session. Live state the hub rewrites
+   * wholesale, so it arrives whole and replaces what this client had (ADR 0029).
+   */
+  readonly #queues = new SvelteMap<SessionId, QueuedMessage[]>();
   #socket: WebSocket | undefined;
   #ids = 0;
   /**
@@ -62,6 +68,14 @@ export class HubClient {
    * way: the value that answers is the one this side stored).
    */
   readonly #pending = new Map<number, { answer: (reply: ClientReply) => void }>();
+
+  /**
+   * What is waiting for the session's turn to end. Empty for a session the hub has said nothing
+   * about, which is also true of one with nothing queued.
+   */
+  queue(sessionId: SessionId): QueuedMessage[] {
+    return this.#queues.get(sessionId) ?? [];
+  }
 
   /** The transcript of a session, created empty on first use. */
   transcript(sessionId: SessionId): Transcript {
@@ -220,6 +234,17 @@ export class HubClient {
     throw new Error(this.problem);
   }
 
+  /**
+   * Edit, drop or send now. `true` means the hub took it: a send-now is answered when the frame is
+   * written to the agent, not when the agent acts on it (ADR 0010).
+   */
+  queueCommand(
+    sessionId: SessionId,
+    command: Extract<ClientCommand, { type: "queueEdit" | "queueRemove" | "queueSteer" }>,
+  ): Promise<boolean> {
+    return this.command(sessionId, command);
+  }
+
   /** One message, one reply, matched by the id this client minted on this connection. */
   #request(build: (id: number) => ClientMessage): Promise<ClientReply> {
     const socket = this.#socket;
@@ -255,6 +280,10 @@ export class HubClient {
         this.#place(frame.sessionId, frame.event);
         return;
       }
+      case "queue": {
+        this.#queues.set(frame.sessionId, frame.items);
+        return;
+      }
       case "harnesses": {
         this.harnesses = frame.items;
         return;
@@ -275,8 +304,8 @@ export class HubClient {
         return;
       }
       default:
-        // `queue` and `notify` are live state this build has no use for: M1 has no queue, and a
-        // notification is about an event the transcript already shows.
+        // `notify` is about an event the transcript already shows: this build has nothing to do
+        // with a device notification, and pretending otherwise would put a toast over the log.
         return;
     }
   }

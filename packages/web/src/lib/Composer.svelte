@@ -4,7 +4,12 @@
 let {
   onsend,
   disabled = false,
-}: { onsend: (text: string) => Promise<boolean>; disabled?: boolean } = $props();
+  busy = false,
+}: { onsend: (text: string) => Promise<boolean>; disabled?: boolean; busy?: boolean } = $props();
+
+// While a turn is in flight the hub holds what is typed until it ends (ADR 0029), so the box says
+// so rather than looking like it dropped the words.
+const hint = $derived(busy ? "Message the agent — it waits for this turn to end" : "Message the agent");
 
 let text = $state("");
 let sending = $state(false);
@@ -35,7 +40,7 @@ function onkeydown(event: KeyboardEvent): void {
   <textarea
     aria-label="Message the agent"
     data-testid="composer"
-    placeholder="Message the agent"
+    placeholder={hint}
     rows="2"
     bind:value={text}
     {onkeydown}
