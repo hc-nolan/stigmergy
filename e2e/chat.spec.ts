@@ -188,9 +188,10 @@ test("spawns a new session and drives a turn", async ({ page }, testInfo) => {
   const problems = watch(page);
   await page.goto("/");
   // Whatever the hub already holds: this test adds one, and asserts the addition rather than a total
-  // another test's spawn could have changed.
+  // another test's spawn could have changed. Wait for the snapshot first — a `count()` does not
+  // retry, and a cold page has no rows until the hub's first `session` frame arrives.
+  await expect(page.getByTestId("session-row").first()).toBeVisible();
   const before = await page.getByTestId("session-row").count();
-  await expect(page.getByTestId("session-row")).toHaveCount(before);
 
   await page.getByTestId("new-session").click();
   const form = page.getByTestId("new-session-form");

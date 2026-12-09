@@ -4,6 +4,7 @@
 // still lists, opens and takes a prompt. The new-session picker filters by what hostd reported as
 // installed, never by name.
 import type { HarnessInfo, HarnessName, SessionId, SessionInfo } from "@stigmergy-dev/protocol";
+import { hint, showsUnread } from "./sessions.ts";
 
 let {
   sessions,
@@ -27,15 +28,7 @@ let cwd = $state("");
 let busy = $state(false);
 let problem = $state<string | undefined>(undefined);
 
-/** One line about what a session is doing, from what the hub says about it. */
-function hint(session: SessionInfo): string {
-  if (session.busy) return "working";
-  if (session.waiting === true) return "waiting on you";
-  // An unread session is an answer that landed while the operator was elsewhere: the desk sorts on
-  // it, and opening the session is what reads it (ADR 0029).
-  if (session.unread === true) return "unread";
-  return session.status;
-}
+
 
 async function submit(): Promise<void> {
   if (harness === "" || cwd === "") return;
@@ -121,7 +114,7 @@ async function submit(): Promise<void> {
           onclick={() => onopen(session.id)}
         >
           <span class="title">
-            {#if session.unread === true}
+            {#if showsUnread(session)}
               <span class="unread" data-testid="unread" role="img" aria-label="unread">●</span>
             {/if}
             {session.title}
