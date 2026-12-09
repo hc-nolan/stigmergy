@@ -164,3 +164,52 @@ test("answers an app route the build didn't prerender", async ({ request }) => {
   // the title arrives once the browser runs it.
   expect(await response.text()).toContain("/_app/immutable/entry/start.");
 });
+
+test("renders the new-session form on the phone", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "phone", "a layout check for the phone width only");
+
+  await page.goto("/");
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await expect(form.getByTestId("harness-picker")).toContainText("pi");
+  await expect(form.getByTestId("cwd-input")).toBeVisible();
+  // Close without spawning: a second row would leak into the shared hub for the wide project.
+  await page.getByTestId("new-session").click();
+  await expect(form).toBeHidden();
+});
+
+test("spawns a new session and drives a turn", async ({ page }, testInfo) => {
+  // Spawning adds a session to the one shared hub; run it once, in the project that runs after the
+  // other, so the other project's "one seeded session" assertions never see the new row.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  const problems = watch(page);
+  await page.goto("/");
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  // The cwd the hub spawns the fake pi into; the repo root exists on the host the launcher runs on.
+  await form.getByTestId("cwd-input").fill(process.cwd());
+  await form.getByTestId("spawn-button").click();
+
+  // The new session joins the seeded one, and opening it shows its empty transcript.
+  await expect(page.getByTestId("session-row")).toHaveCount(2);
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  const prompt = `${typed(testInfo.project.name)} spawned`;
+  const composer = page.getByTestId("composer");
+  await composer.fill(prompt);
+  await composer.press("Enter");
+
+  await expect(page.getByTestId("message-user").filter({ hasText: prompt })).toBeVisible();
+  const card = page.getByTestId("permission-card").last();
+  await card.getByRole("button", { name: "Allow" }).click();
+  await expect(card.getByTestId("permission-decision")).toHaveText("Answered: Allow");
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+  expect(problems).toEqual([]);
+});

@@ -25,22 +25,30 @@ import {
   type CommandFrame,
   type EventsQuery,
   type Harness,
+  type HarnessInfo,
   type HubFrame,
+  type Inventory,
   isSessionId,
+  type Probe,
   placeEvent,
+  type RelayInfo,
+  type RelaySpec,
   type SessionId,
   type SessionInfo,
   type SessionStatus,
+  type SpawnContext,
+  type SpawnRequest,
   type StoredEvent,
 } from "@stigmergy-dev/protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
-import { adoptSessions } from "./adopt.ts";
+import { adoptSessions, startDriver } from "./adopt.ts";
 import type { Database } from "./db.ts";
 import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
 import { inputParts } from "./input.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import {
+  createSession,
   getSession,
   listSessions,
   MAX_LIST,
@@ -56,12 +64,12 @@ const WS_PATH = "/ws";
 const TOKEN_PATH = "/token";
 
 /**
- * What the server needs of a hostd connection: the raw log it reads, and a command written to a
- * session's agent. `HostdClient` satisfies this, as it satisfies the driver's `RelayReader` —
- * dialling or spawning a hostd is the caller's job, so the server never learns that a transport
- * exists.
+ * What the server needs of a hostd connection: the raw log it reads, a command written to a
+ * session's agent, a relay it can start, and the inventory it asks a host about. `HostdClient`
+ * satisfies this, as it satisfies the driver's `RelayReader` — dialling or spawning a hostd is the
+ * caller's job, so the server never learns that a transport exists.
  */
-export type HostConnection = RelayReader & RelayWriter;
+export type HostConnection = RelayReader & RelayWriter & HostSpawn;
 
 /** The one write the server makes: a command's frame, or one part of one, for a session's agent. */
 export interface RelayWriter {
@@ -71,12 +79,26 @@ export interface RelayWriter {
   ): { result: Promise<{ offset: number }> };
 }
 
+/** The two operations a spawn and its harness list need beyond the driver's read. */
+export interface HostSpawn {
+  request(
+    op: "relay.spawn",
+    params: { sessionId: SessionId } & RelaySpec,
+  ): { result: Promise<RelayInfo> };
+  request(
+    op: "inventory",
+    params: { harnesses?: Record<string, Probe>; tools?: Record<string, Probe> },
+  ): { result: Promise<Inventory> };
+}
+
 export interface HubServerOptions {
   db: Database;
   log: EventLog;
   /** An already-connected hostd. */
   host: HostConnection;
   registry: HarnessRegistry;
+  /** The machine name the hub mints session ids with (`<host>:<uuid>`). */
+  hostName: string;
   /** What a client must present in its `hello`. Generated when absent. */
   token?: string;
   /** The built web package. Absent: no static files, which is what a test wants. */
@@ -128,6 +150,7 @@ class Hub implements HubServer {
   readonly #log: EventLog;
   readonly #host: HostConnection;
   readonly #registry: HarnessRegistry;
+  readonly #hostName: string;
   readonly #webRoot: string | undefined;
   readonly #bind: string;
   readonly #port: number;
@@ -142,6 +165,10 @@ class Hub implements HubServer {
   readonly #writes = new Map<SessionId, Promise<void>>();
   /** The drivers adoption started, for `close()` to stop. */
   #drivers: Map<SessionId, Driver> = new Map();
+  /** What the host reported once at start, which spawn and the harness list read. */
+  #inventory: Inventory | undefined;
+  /** The installed harnesses the client may spawn, from that inventory. */
+  #harnessList: HarnessInfo[] = [];
   #closing: Promise<void> | undefined;
 
   constructor(options: HubServerOptions) {
@@ -149,6 +176,7 @@ class Hub implements HubServer {
     this.#log = options.log;
     this.#host = options.host;
     this.#registry = options.registry;
+    this.#hostName = options.hostName;
     this.#webRoot = options.webRoot;
     this.#bind = options.bind ?? "127.0.0.1";
     this.#port = options.port ?? 0;
@@ -175,6 +203,26 @@ class Hub implements HubServer {
    * attach to a session that nothing is driving yet.
    */
   async start(): Promise<void> {
+    // Inventory first: a client that connects the moment the hub listens must see the harnesses it
+    // may spawn, not an empty list nothing later corrects.
+    const inventory = await this.#host.request("inventory", {
+      harnesses: Object.fromEntries(
+        this.#registry.harnesses().map((harness) => [harness.name, harness.probe]),
+      ),
+    }).result;
+    this.#inventory = inventory;
+    this.#harnessList = this.#registry.harnesses().map((harness) => {
+      const detected = harness.detect(inventory);
+      return {
+        name: harness.name,
+        capabilities: harness.capabilities,
+        installed: detected.installed,
+        ...(detected.version === undefined ? {} : { version: detected.version }),
+      } satisfies HarnessInfo;
+    });
+
+    // Listen, then adopt (ADR 0025): a hub that binds first has no window in which a client could
+    // attach to a session that nothing is driving yet.
     await new Promise<void>((resolve, reject) => {
       const failed = (error: Error): void => reject(error);
       this.http.once("error", failed);
@@ -323,6 +371,8 @@ class Hub implements HubServer {
       for (const session of listSessions(this.#db, MAX_LIST)) {
         this.#send(connection, this.#sessionFrame(session));
       }
+      // Then what may be spawned here, so the client's picker has it without an extra request.
+      this.#send(connection, { type: "harnesses", items: this.#harnessList });
       return;
     }
     // A `hello` is transport-level and carries no id of the client's, so a refusal answers `0` —
@@ -372,6 +422,8 @@ class Hub implements HubServer {
         return this.#events(connection, id, fields);
       case "follow":
         return this.#follow(connection, id, fields);
+      case "spawn":
+        return this.#spawn(connection, id, fields);
       case "unfollow": {
         const sessionId = fields.sessionId;
         if (!isSessionId(sessionId)) {
@@ -446,6 +498,101 @@ class Hub implements HubServer {
     // `ok` is the hub having taken the command, never the agent having carried it out: a refusal
     // the agent reports later arrives in the transcript as an event (ADR 0010).
     this.#send(connection, { type: "ok", id });
+  }
+
+  /**
+   * Start a session on request (ADR 0026). The row is written first, so a relay that starts has a
+   * row to report into, and a spawn that fails mid-way is left `error` rather than vanished.
+   */
+  async #spawn(connection: Connection, id: number, fields: Record<string, unknown>): Promise<void> {
+    const harness =
+      typeof fields.harness === "string" ? this.#registry.get(fields.harness) : undefined;
+    if (harness === undefined) {
+      this.#send(
+        connection,
+        errorFrame(
+          id,
+          "unsupported",
+          `this hub has no harness named ${JSON.stringify(fields.harness)}`,
+        ),
+      );
+      return;
+    }
+    const cwd = fields.cwd;
+    if (typeof cwd !== "string" || cwd.length === 0) {
+      this.#send(connection, errorFrame(id, "bad-request", "a spawn names the session's cwd"));
+      return;
+    }
+    const badField = spawnFieldError(fields);
+    if (badField !== undefined) {
+      this.#send(connection, errorFrame(id, "bad-request", badField));
+      return;
+    }
+    const inventory = this.#inventory;
+    if (inventory === undefined) {
+      this.#send(connection, errorFrame(id, "failed", "the hub has not read the host's inventory"));
+      return;
+    }
+    if (!harness.detect(inventory).installed) {
+      this.#send(
+        connection,
+        errorFrame(id, "unsupported", `${harness.name} is not installed on this host`),
+      );
+      return;
+    }
+
+    const session = createSession(this.#db, {
+      host: this.#hostName,
+      harness: harness.name,
+      cwd,
+    });
+
+    const request: SpawnRequest = {
+      sessionId: session.id,
+      cwd,
+      ...(fields.model === undefined ? {} : { model: fields.model as string }),
+      ...(fields.mode === undefined ? {} : { mode: fields.mode as string }),
+      ...(fields.resume === undefined ? {} : { resume: fields.resume as string }),
+      ...(fields.fork === undefined ? {} : { fork: fields.fork as boolean }),
+    };
+
+    let spec: RelaySpec;
+    try {
+      // The harness decides what goes in the agent's context; the hub only supplies the host's
+      // inventory and the memory block the harness fills in its own way.
+      const context: SpawnContext = { inventory, memory: { text: "" } };
+      spec = harness.spawn(request, {
+        inventory,
+        memory: harness.memoryPrompt(context),
+      });
+    } catch (error) {
+      // A field the harness cannot yet map (resume, fork, mode) is refused honestly: the row stays,
+      // marked `error`, and the refusal is `unsupported`, not a crash.
+      setSessionStatus(this.#db, session.id, "error");
+      this.#broadcastSessionToAll(session.id);
+      this.#send(connection, errorFrame(id, "unsupported", describe(error)));
+      return;
+    }
+
+    try {
+      await this.#host.request("relay.spawn", { sessionId: session.id, ...spec }).result;
+      const driver = startDriver({
+        db: this.#db,
+        log: this.#log,
+        relay: this.#host,
+        registry: this.#registry,
+        session,
+        onCommit: (sessionId, events) => this.#onCommit(sessionId, events),
+      });
+      this.#drivers.set(session.id, driver);
+      // The session is new to every client, not just the one that asked: broadcast the row whole.
+      this.#broadcastSessionToAll(session.id);
+      this.#send(connection, { type: "spawned", id, sessionId: session.id });
+    } catch (error) {
+      setSessionStatus(this.#db, session.id, "error");
+      this.#broadcastSessionToAll(session.id);
+      this.#send(connection, errorFrame(id, "failed", describe(error)));
+    }
   }
 
   #events(connection: Connection, id: number, fields: Record<string, unknown>): void {
@@ -559,6 +706,14 @@ class Hub implements HubServer {
     for (const connection of this.#followers.get(sessionId) ?? []) this.#send(connection, frame);
   }
 
+  /** A spawn's row — live or errored — is new to every client, not just its followers. */
+  #broadcastSessionToAll(sessionId: SessionId): void {
+    const session = getSession(this.#db, sessionId);
+    if (session === undefined) return;
+    const frame = this.#sessionFrame(session);
+    for (const client of this.#connections) this.#send(client, frame);
+  }
+
   /**
    * One command's frames, written in order. Everything the hub knows about a session's harness it
    * knows from `capabilities` and `command`; the frames themselves are the harness's own and are
@@ -659,6 +814,26 @@ function commandOf(value: unknown): ClientCommand | undefined {
   const type = fieldsOf(value).type;
   if (typeof type !== "string" || !Object.hasOwn(REQUIRED_CAPABILITY, type)) return undefined;
   return value as ClientCommand;
+}
+
+/**
+ * A spawn's optional fields, checked before the harness sees them: a value of the wrong shape is
+ * the client's mistake, not something to hand the harness to interpret.
+ */
+function spawnFieldError(fields: Record<string, unknown>): string | undefined {
+  if (fields.model !== undefined && typeof fields.model !== "string") {
+    return "a spawn's model is a string";
+  }
+  if (fields.mode !== undefined && typeof fields.mode !== "string") {
+    return "a spawn's mode is a string";
+  }
+  if (fields.resume !== undefined && typeof fields.resume !== "string") {
+    return "a spawn's resume is a string";
+  }
+  if (fields.fork !== undefined && typeof fields.fork !== "boolean") {
+    return "a spawn's fork is a boolean";
+  }
+  return undefined;
 }
 
 /**

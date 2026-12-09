@@ -95,6 +95,7 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
     log,
     host: client,
     registry: options.registry ?? new HarnessRegistry(),
+    hostName: "box",
     ...(webRoot === undefined ? {} : { webRoot }),
   });
   fixture = { iso, host, client, db, log, hub, session };
@@ -515,6 +516,13 @@ describe("the drivers", () => {
       cwd: opened.iso.home,
       status: "idle",
     });
+    // A live relay, so the driver is following rather than finding no relay to read: the
+    // connection is what this test then takes away.
+    await opened.client.call("relay.spawn", {
+      sessionId: session.id,
+      argv: piArgv(),
+      cwd: opened.iso.home,
+    });
     // A second hub over the same database, with a connection this test can take away: the driver
     // it adopts is left where a restart would find it, with the fault on the driver (ADR 0025).
     const other = await createHubServer({
@@ -522,6 +530,7 @@ describe("the drivers", () => {
       log: opened.log,
       host: opened.client,
       registry: new HarnessRegistry(),
+      hostName: "box",
     });
     expect([...other.drivers.keys()]).toEqual([session.id]);
 
@@ -619,6 +628,100 @@ describe("a command's frame on the wire", () => {
     );
     expect(joined).toBe(large);
   });
+});
+
+describe("spawning a session", () => {
+  it("lists pi as installed, spawns a session, and drives it to an answered card", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "pi", installed: true, version: "0.0.0-fake" }),
+    );
+
+    wire.send({ type: "spawn", id: 1, harness: "pi", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const spawned = wire.of("spawned").find((frame) => frame.id === 1);
+    expect(spawned).toBeDefined();
+    const sessionId = spawned?.sessionId as SessionId;
+
+    // The new row is durable and reaches the spawner as a `session` frame, as it reaches everyone.
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.id === sessionId),
+    );
+    expect(getSession(opened.db, sessionId)?.status).toBe("starting");
+
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    await prompt(wire, sessionId, 3);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 4));
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
+      ),
+    );
+
+    expect(getSession(opened.db, sessionId)?.status).toBe("idle");
+    expect(kinds(wire.events, "message")).toContainEqual(
+      expect.objectContaining({ role: "user", text: "Hello world" }),
+    );
+  }, 30_000);
+
+  it("refuses a spawn this hub does not know, and a cwd that is not a directory", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+    expect(wire.of("error").find((frame) => frame.id === 1)).toMatchObject({
+      error: { code: "unsupported" },
+    });
+
+    wire.send({ type: "spawn", id: 2, harness: "pi", cwd: "" });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+    expect(wire.of("error").find((frame) => frame.id === 2)).toMatchObject({
+      error: { code: "bad-request" },
+    });
+  }, 30_000);
+
+  it("refuses a spawn for a harness the host does not have installed", async () => {
+    const registry = new HarnessRegistry([
+      {
+        ...piHarness,
+        name: "gone",
+        probe: ["no-such-pi", "--version"],
+        detect: () => ({ installed: false }),
+      },
+    ]);
+    const opened = await open({ spawn: false, registry });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "gone", installed: false }),
+    );
+
+    wire.send({ type: "spawn", id: 1, harness: "gone", cwd: opened.iso.home });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+    expect(wire.of("error").find((frame) => frame.id === 1)).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    // Nothing was started, and the existing exited row is the only one.
+    expect([...opened.hub.drivers.keys()]).toEqual([]);
+    expect(getSession(opened.db, opened.session.id)?.status).toBe("exited");
+  }, 30_000);
 });
 
 /** The text of one WebSocket message, which is always JSON between a client and the hub. */

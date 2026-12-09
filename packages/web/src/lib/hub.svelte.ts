@@ -12,6 +12,8 @@ import {
   type ClientMessage,
   type ClientReply,
   type EventPage,
+  type HarnessInfo,
+  type HarnessName,
   type HubFrame,
   placeEvent,
   type SessionId,
@@ -45,6 +47,8 @@ export class HubClient {
   problem = $state<string | undefined>(undefined);
   /** Every session the hub has told this client about, in the order it first did. */
   sessions = $state<SessionInfo[]>([]);
+  /** The harnesses this hub may spawn, as the hub learned them from hostd's inventory. */
+  harnesses = $state<HarnessInfo[]>([]);
   /** The session on screen, if one is. */
   opened = $state<SessionId | undefined>(undefined);
 
@@ -68,14 +72,26 @@ export class HubClient {
     return fresh;
   }
 
+  /**
+   * The token a `hello` must present: a `?token=` carried in the link when the hub is reached over
+   * the network, otherwise the loopback-only `/token` the server hands a browser it just served.
+   * The server refuses `/token` to non-loopback peers (server.ts), so a browser on another host has
+   * no other way to learn it.
+   */
+  async #token(): Promise<string> {
+    const given = new URLSearchParams(location.search).get("token");
+    if (given !== null) return given.trim();
+    const response = await fetch("/token");
+    if (!response.ok) {
+      throw new Error(`the hub answered ${response.status} instead of its token`);
+    }
+    return (await response.text()).trim();
+  }
+
   /** Read the hub's token, open its socket, and say hello. The snapshot follows as frames. */
   async connect(): Promise<void> {
     try {
-      const response = await fetch("/token");
-      if (!response.ok) {
-        throw new Error(`the hub answered ${response.status} instead of its token`);
-      }
-      const token = (await response.text()).trim();
+      const token = await this.#token();
       const scheme = location.protocol === "https:" ? "wss" : "ws";
       const socket = new WebSocket(`${scheme}://${location.host}/ws`);
       this.#socket = socket;
@@ -195,6 +211,17 @@ export class HubClient {
     return false;
   }
 
+  /** Ask the hub to start a session, and resolve with the session id it minted. */
+  async spawn(harness: HarnessName, cwd: string): Promise<SessionId> {
+    const reply = await this.#request((id) => ({ type: "spawn", id, harness, cwd }));
+    if (reply.type === "spawned") {
+      this.problem = undefined;
+      return reply.sessionId;
+    }
+    this.problem = failed(reply);
+    throw new Error(this.problem);
+  }
+
   /** One message, one reply, matched by the id this client minted on this connection. */
   #request(build: (id: number) => ClientMessage): Promise<ClientReply> {
     const socket = this.#socket;
@@ -230,8 +257,13 @@ export class HubClient {
         this.#place(frame.sessionId, frame.event);
         return;
       }
+      case "harnesses": {
+        this.harnesses = frame.items;
+        return;
+      }
       case "page":
       case "ok":
+      case "spawned":
       case "error": {
         const waiting = this.#pending.get(frame.id);
         if (waiting !== undefined) {
