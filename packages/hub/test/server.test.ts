@@ -1,0 +1,629 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { PI_CAPABILITIES, piArgv, piHarness } from "@stigmergy-dev/harness-pi";
+import {
+  type ClientMessage,
+  type HubFrame,
+  MAX_RECORD_BYTES,
+  mintSessionId,
+  type RawRecord,
+  type SessionEvent,
+  type SessionId,
+  type StoredEvent,
+} from "@stigmergy-dev/protocol";
+import { FakeHost, HostdClient, type Isolation, useIsolation } from "@stigmergy-dev/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { type RawData, WebSocket } from "ws";
+import {
+  createHubServer,
+  createSession,
+  type Database,
+  EventLog,
+  getSession,
+  HarnessRegistry,
+  type HubServer,
+  inputParts,
+  MAX_PAGE,
+  openDatabase,
+  type SessionRecord,
+} from "../src/index.ts";
+
+// The server's contract (ADR 0010): one WebSocket per client, every request answered once with its
+// own id, a follow that catches up from the log before it streams, and a client told the truth
+// about what a harness can do. Everything here goes through the real server over a real WebSocket,
+// against the fake host and the fake pi, so a protocol that only passes a unit test cannot pass.
+
+type Stored<T extends SessionEvent["type"]> = Extract<StoredEvent, { type: T }>;
+type Frame<T extends HubFrame["type"]> = Extract<HubFrame, { type: T }>;
+
+/** The events of one kind, narrowed, so a test reads as one sentence. */
+function kinds<T extends SessionEvent["type"]>(events: StoredEvent[], type: T): Stored<T>[] {
+  return events.filter((event): event is Stored<T> => event.type === type);
+}
+
+interface Fixture {
+  iso: Isolation;
+  host: FakeHost;
+  client: HostdClient;
+  db: Database;
+  log: EventLog;
+  hub: HubServer;
+  session: SessionRecord;
+}
+
+let fixture: Fixture | undefined;
+const wires: Wire[] = [];
+
+afterEach(async () => {
+  await fixture?.hub.close();
+  for (const wire of wires.splice(0)) wire.terminate();
+  fixture?.client.close();
+  await fixture?.host.close();
+  fixture?.db.close();
+  fixture = undefined;
+});
+
+interface OpenOptions {
+  /** What the hub carries. Default: the real registry, with pi. */
+  registry?: HarnessRegistry;
+  /** Start the fake pi. Absent: the session has no relay, so it is left `exited` to have no driver. */
+  spawn?: boolean;
+  /** Write a small web build into the isolation and serve it. */
+  web?: boolean;
+}
+
+/** A hub with one session on the fake host, listening on a free loopback port. */
+async function open(options: OpenOptions = {}): Promise<Fixture> {
+  const iso = useIsolation();
+  const host = FakeHost.forIsolation(iso, { stopGraceMs: 200 });
+  const client = await HostdClient.open(host.connect());
+  const db = openDatabase(join(iso.dir, "hub.db"));
+  const log = new EventLog(db);
+  const session = createSession(db, {
+    host: "box",
+    harness: "pi",
+    cwd: iso.home,
+    // A session with no relay is left `exited`: adoption starts a driver for everything else.
+    status: options.spawn === false ? "exited" : "starting",
+  });
+  if (options.spawn !== false) {
+    await client.call("relay.spawn", { sessionId: session.id, argv: piArgv(), cwd: iso.home });
+  }
+  const webRoot = options.web === true ? writeWebBuild(iso.dir) : undefined;
+  const hub = await createHubServer({
+    db,
+    log,
+    host: client,
+    registry: options.registry ?? new HarnessRegistry(),
+    ...(webRoot === undefined ? {} : { webRoot }),
+  });
+  fixture = { iso, host, client, db, log, hub, session };
+  return fixture;
+}
+
+/** A build with one page and one asset, and no page for anything else. */
+function writeWebBuild(dir: string): string {
+  const root = join(dir, "build");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "200.html"), "<!doctype html><title>the app</title>\n");
+  writeFileSync(join(root, "app.js"), "export {};\n");
+  return root;
+}
+
+/** Every `in` record of the session's raw log: what reached the agent, as the host wrote it down. */
+function inputFrames(opened: Fixture): RawRecord[] {
+  const path = opened.host.logPath(opened.session.id);
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as RawRecord)
+    .filter((record) => "dir" in record && record.dir === "in");
+}
+
+/** A client on the wire: what came back, and a way to wait for a frame. */
+class Wire {
+  readonly socket: WebSocket;
+  readonly frames: HubFrame[] = [];
+  readonly closed: Promise<void>;
+  readonly #waiters: (() => void)[] = [];
+
+  constructor(socket: WebSocket) {
+    this.socket = socket;
+    socket.on("message", (data) => {
+      this.frames.push(JSON.parse(textOf(data)) as HubFrame);
+      for (const wake of this.#waiters.splice(0)) wake();
+    });
+    this.closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  }
+
+  send(message: ClientMessage | { type: "hello"; token: string }): void {
+    this.socket.send(JSON.stringify(message));
+  }
+
+  /** Resolve once the frames so far satisfy `done`. */
+  async until(done: (frames: HubFrame[]) => boolean): Promise<void> {
+    while (!done(this.frames)) {
+      await new Promise<void>((resolve) => this.#waiters.push(resolve));
+    }
+  }
+
+  of<T extends HubFrame["type"]>(type: T): Frame<T>[] {
+    return this.frames.filter((frame): frame is Frame<T> => frame.type === type);
+  }
+
+  /** The events this client saw, in the order they arrived. */
+  get events(): StoredEvent[] {
+    return this.of("event").map((frame) => frame.event);
+  }
+
+  terminate(): void {
+    this.socket.terminate();
+  }
+}
+
+async function connect(hub: HubServer, token: string = hub.token): Promise<Wire> {
+  const socket = new WebSocket(hub.wsUrl);
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  const wire = new Wire(socket);
+  wires.push(wire);
+  wire.send({ type: "hello", token });
+  return wire;
+}
+
+/** A connected client that has followed the session from its start, with the `ok` in hand. */
+async function following(hub: HubServer, sessionId: SessionId, after = 0): Promise<Wire> {
+  const wire = await connect(hub);
+  await wire.until((frames) => frames.some((frame) => frame.type === "session"));
+  wire.send({ type: "follow", id: 1, sessionId, after });
+  await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 1));
+  return wire;
+}
+
+/** One prompt, answered `ok` once the hub has written the frame to the agent. */
+async function prompt(wire: Wire, sessionId: SessionId, id: number): Promise<void> {
+  wire.send({ type: "command", id, sessionId, command: { type: "prompt", text: "Hello world" } });
+  await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === id));
+}
+
+/** Wait for one event, as a follower sees it arrive. */
+async function untilEvent(wire: Wire, test: (event: StoredEvent) => boolean): Promise<void> {
+  await wire.until((frames) => frames.some((frame) => frame.type === "event" && test(frame.event)));
+}
+
+/**
+ * Wait for the driver to commit something nobody is following: the log is the only place such a
+ * test can see the turn, and the driver reads and commits in its own loop.
+ */
+async function untilLogged(
+  opened: Fixture,
+  test: (events: StoredEvent[]) => boolean,
+): Promise<void> {
+  await untilTrue(() =>
+    test(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events),
+  );
+}
+
+/** Wait for something that happens off the wire, in a loop of the hub's own. */
+async function untilTrue(test: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    if (test()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("the condition never held");
+}
+
+describe("the hub's authentication", () => {
+  it("refuses a hello with the wrong token, and closes", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub, "not-the-token");
+    await wire.until((frames) => frames.some((frame) => frame.type === "error"));
+
+    expect(wire.of("error")[0]).toMatchObject({
+      error: { code: "unauthorized" },
+    });
+    await wire.closed;
+    expect(wire.socket.readyState).toBe(WebSocket.CLOSED);
+    // Nothing else came: a refused connection learns nothing about the hub's sessions.
+    expect(wire.of("session")).toEqual([]);
+  });
+
+  it("hands a local page the token it has to present", async () => {
+    const opened = await open({ spawn: false });
+    const response = await fetch(`${opened.hub.url}/token`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/plain");
+    expect(await response.text()).toBe(opened.hub.token);
+    // A hub with no web build serves no page, so a path that is not the token is a 404.
+    expect((await fetch(`${opened.hub.url}/sessions/whatever`)).status).toBe(404);
+  });
+});
+
+describe("reading the log", () => {
+  it("answers an events page for a session with no events", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+
+    wire.send({ type: "events", id: 1, query: { sessionId: opened.session.id } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "page"));
+    expect(wire.of("page")[0]?.page).toEqual({
+      sessionId: opened.session.id,
+      events: [],
+      tail: 0,
+      older: false,
+      newer: false,
+    });
+
+    // A session this hub does not have is `not-found`, not an empty page: the two read differently.
+    wire.send({ type: "events", id: 2, query: { sessionId: mintSessionId("box") } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "not-found" } });
+  });
+
+  it("refuses a cursor that is not a position", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+
+    const cursors = [{ after: Number.NaN }, { after: -1 }, { before: 0.5 }];
+    for (const [index, cursor] of cursors.entries()) {
+      const id = index + 1;
+      wire.send({ type: "events", id, query: { sessionId: opened.session.id, ...cursor } });
+      await wire.until((frames) =>
+        frames.some((frame) => frame.type === "error" && frame.id === id),
+      );
+    }
+    expect(wire.of("error")).toHaveLength(3);
+    for (const error of wire.of("error")) expect(error.error.code).toBe("bad-request");
+  });
+});
+
+describe("following a session", () => {
+  it("streams a turn to a follower that was already attached", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    const seen = wire.events;
+    // In `seq` order, each `seq` once: `seq` is a cursor, so a repeated or reordered frame is the
+    // one thing a client cannot repair without following again (ADR 0022).
+    const seqs = seen.map((event) => event.seq);
+    expect(seqs).toEqual([...seqs].sort((left, right) => left - right));
+    expect(new Set(seqs).size).toBe(seqs.length);
+
+    const messages = kinds(seen, "message");
+    const user = messages.find((event) => event.role === "user");
+    const assistant = messages.find((event) => event.role === "assistant");
+    expect(user).toMatchObject({ role: "user", text: "Hello world" });
+    expect(assistant).toMatchObject({ role: "assistant", text: "Hello world" });
+    expect(kinds(seen, "status").map((event) => event.status)).toContain("running");
+    expect(kinds(seen, "delta").map((event) => event.text)).toEqual(["Hello ", "world"]);
+    expect(kinds(seen, "tool")).toContainEqual(
+      expect.objectContaining({ id: "t1", name: "bash", status: "running" }),
+    );
+    expect(kinds(seen, "permission")).toContainEqual(
+      expect.objectContaining({ id: "ui1", title: "Allow dangerous command?" }),
+    );
+
+    // The order the client saw, which is the order it applies them in: what it wrote, the turn
+    // starting, the reply streaming, the tool, and the card the turn waits on.
+    const at = (test: (event: StoredEvent) => boolean): number => seen.findIndex(test);
+    const order = [
+      at((event) => event.type === "message" && event.role === "user"),
+      at((event) => event.type === "status"),
+      at((event) => event.type === "delta"),
+      at((event) => event.type === "message" && event.role === "assistant"),
+      at((event) => event.type === "tool"),
+      at((event) => event.type === "permission"),
+    ];
+    expect(order).toEqual([...order].sort((left, right) => left - right));
+    expect(order[0]).toBeGreaterThanOrEqual(0);
+
+    // No second transcript: for every event the log still holds, the client's copy came from the
+    // log and is the log's. The deltas are the one thing it does not hold — the message that ended
+    // them replaced them in the same transaction (ADR 0024).
+    const stored = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+    const kept = new Set(stored.map((event) => event.seq));
+    expect(seen.filter((event) => kept.has(event.seq))).toEqual(stored);
+    expect(kinds(seen, "delta").length).toBeGreaterThan(0);
+    expect(kinds(stored, "delta")).toEqual([]);
+  }, 30_000);
+
+  it("catches a follower up from the log, with no gap and no duplicate", async () => {
+    const opened = await open();
+    // A first client drives the turn without following it, so the log is the only place the
+    // transcript has ever been.
+    const first = await connect(opened.hub);
+    await prompt(first, opened.session.id, 1);
+    await untilLogged(opened, (events) => events.some((event) => event.type === "permission"));
+
+    const second = await following(opened.hub, opened.session.id);
+    expect(second.events).toEqual(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+    );
+  }, 30_000);
+
+  it("pages the log rather than stopping at the first page", async () => {
+    const opened = await open({ spawn: false });
+    const count = MAX_PAGE + 50;
+    for (let index = 0; index < count; index += 1) {
+      opened.log.append(opened.session.id, { type: "notice", level: "info", message: `n${index}` });
+    }
+
+    const wire = await following(opened.hub, opened.session.id);
+    expect(wire.events.map((event) => event.seq)).toEqual(
+      Array.from({ length: count }, (_, index) => index + 1),
+    );
+    expect(wire.events.at(-1)).toMatchObject({ type: "notice", message: `n${count - 1}` });
+  }, 30_000);
+
+  it("stops streaming once the client unfollows, and keeps streaming to the others", async () => {
+    const opened = await open();
+    const watcher = await following(opened.hub, opened.session.id);
+    const leaver = await following(opened.hub, opened.session.id);
+    leaver.send({ type: "unfollow", id: 2, sessionId: opened.session.id });
+    await leaver.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    await prompt(leaver, opened.session.id, 3);
+
+    await untilEvent(watcher, (event) => event.type === "permission");
+    expect(leaver.events).toEqual([]);
+    expect(watcher.events.length).toBeGreaterThan(0);
+  }, 30_000);
+});
+
+describe("taking a command", () => {
+  it("answers a card and streams what the agent did with the answer", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
+      ),
+    );
+
+    expect(kinds(wire.events, "permission-resolved")).toContainEqual(
+      expect.objectContaining({ id: "ui1", decision: "Allow" }),
+    );
+    expect(kinds(wire.events, "status").map((event) => event.status)).toContain("idle");
+  }, 30_000);
+
+  it("refuses a command the harness has no capability for, before the agent sees it", async () => {
+    // A hub carrying a pi that cannot switch permission mode: the control a client would hide is
+    // refused here instead, so nothing reaches the agent even if it is asked for anyway.
+    const narrowed = new HarnessRegistry([
+      {
+        ...piHarness,
+        capabilities: PI_CAPABILITIES.filter((capability) => capability !== "permissionModes"),
+      },
+    ]);
+    const opened = await open({ registry: narrowed });
+    const wire = await connect(opened.hub);
+
+    wire.send({
+      type: "command",
+      id: 1,
+      sessionId: opened.session.id,
+      command: { type: "mode", mode: "plan" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "unsupported" } });
+    expect(inputFrames(opened)).toEqual([]);
+  }, 30_000);
+
+  it("refuses a terminal's input for a harness that has no terminal", async () => {
+    const opened = await open();
+    const wire = await connect(opened.hub);
+
+    wire.send({
+      type: "command",
+      id: 1,
+      sessionId: opened.session.id,
+      command: { type: "input", text: "ls\n" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+
+    // No capability gates a terminal's input, so the harness answers for itself — reported, not
+    // answerable — and nothing is written to an agent that has no terminal.
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "unsupported" } });
+    expect(inputFrames(opened)).toEqual([]);
+  }, 30_000);
+
+  it("answers a reused id as a bad request, and drops a message it cannot read", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+
+    wire.send({ type: "events", id: 1, query: { sessionId: opened.session.id } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "page" && frame.id === 1));
+    wire.send({ type: "events", id: 1, query: { sessionId: opened.session.id } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "bad-request" } });
+
+    // Nothing arrived that could carry an id, so there is nothing to answer — and the connection
+    // is still usable afterwards.
+    wire.socket.send("not json");
+    wire.send({ type: "events", id: 2, query: { sessionId: opened.session.id } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "page" && frame.id === 2));
+    expect(wire.of("error")).toHaveLength(1);
+  });
+});
+
+describe("the session frames", () => {
+  it("snapshots every session on attach, and sends the row again when it changes", async () => {
+    const opened = await open();
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "session"));
+
+    expect(wire.of("session")).toHaveLength(1);
+    expect(wire.of("session")[0]?.session).toEqual({
+      id: opened.session.id,
+      host: "box",
+      harness: "pi",
+      capabilities: [...PI_CAPABILITIES],
+      cwd: opened.iso.home,
+      title: basename(opened.iso.home),
+      createdAt: opened.session.createdAt,
+      status: "starting",
+      busy: false,
+    });
+
+    // A client that follows is told the row as it stands, and then whenever it moves: the status
+    // lives on the row rather than in the transcript, so it travels whole (docs/architecture.md
+    // § Data model).
+    wire.send({ type: "follow", id: 1, sessionId: opened.session.id, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 1));
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.status === "idle"),
+    );
+
+    const running = wire.of("session").find((frame) => frame.session.status === "running");
+    expect(running?.session.busy).toBe(true);
+    expect(getSession(opened.db, opened.session.id)?.status).toBe("idle");
+  }, 30_000);
+});
+
+describe("the drivers", () => {
+  it("keeps one whose loop ended, with the reason it ended", async () => {
+    const opened = await open({ spawn: false });
+    const session = createSession(opened.db, {
+      host: "box",
+      harness: "pi",
+      cwd: opened.iso.home,
+      status: "idle",
+    });
+    // A second hub over the same database, with a connection this test can take away: the driver
+    // it adopts is left where a restart would find it, with the fault on the driver (ADR 0025).
+    const other = await createHubServer({
+      db: opened.db,
+      log: opened.log,
+      host: opened.client,
+      registry: new HarnessRegistry(),
+    });
+    expect([...other.drivers.keys()]).toEqual([session.id]);
+
+    opened.client.close();
+    await untilTrue(() => other.drivers.get(session.id)?.failure !== undefined);
+    expect(other.drivers.get(session.id)?.failure?.message).toContain("closed");
+    await other.close();
+  }, 30_000);
+});
+
+describe("serving the web build", () => {
+  it("serves a file, falls back to 200.html for a route, and 404s a missing asset", async () => {
+    const opened = await open({ spawn: false, web: true });
+
+    const root = await fetch(`${opened.hub.url}/`);
+    expect(root.status).toBe(200);
+    expect(root.headers.get("content-type")).toContain("text/html");
+    const page = await root.text();
+    expect(page).toContain("the app");
+
+    // An app route the build did not prerender is the fallback page, whatever its depth.
+    const route = await fetch(`${opened.hub.url}/sessions/whatever`);
+    expect(route.status).toBe(200);
+    expect(route.headers.get("content-type")).toContain("text/html");
+    expect(await route.text()).toBe(page);
+
+    const asset = await fetch(`${opened.hub.url}/app.js`);
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toContain("text/javascript");
+
+    // A missing asset stays missing: answering it with a page would hide the typo behind a blank
+    // screen (ADR 0008).
+    expect((await fetch(`${opened.hub.url}/missing.js`)).status).toBe(404);
+  });
+});
+
+describe("a prompt too long for one record", () => {
+  it("reaches the agent whole, so the transcript has the prompt the operator typed", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    const text = "look at this";
+    // A prompt with an image is the case that reaches the limit: base64 in the JSON goes past
+    // MAX_RECORD_BYTES, so the hub writes it as parts marked `more` (ADR 0009). A wiring mistake —
+    // a dropped `more`, parts in the wrong order — would still pass `inputParts`'s unit test but
+    // reach the agent as unparseable bytes.
+    const image = "iVBORw0KGgo=".repeat(30_000);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: {
+        type: "prompt",
+        text,
+        images: [{ mimeType: "image/png", data: image, name: "shot.png" }],
+      },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    // The translator only writes a user message when the record it read was one whole JSON frame.
+    await untilLogged(opened, (events) =>
+      events.some((event) => event.type === "message" && event.role === "user"),
+    );
+    const asked = kinds(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+      "message",
+    ).find((event) => event.role === "user");
+    expect(asked?.text).toBe(text);
+    // And the agent itself is answering it, which it cannot do for a prompt it never read whole.
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "running");
+  }, 30_000);
+});
+
+describe("a command's frame on the wire", () => {
+  it("is one part when it fits, and parts that rejoin to the same JSON when it does not", () => {
+    const frame = JSON.stringify({ type: "prompt", message: "Hello world" });
+    expect(inputParts(frame)).toEqual([{ data: frame }]);
+
+    // A prompt with images is the case that reaches the limit: base64 in the JSON is past it.
+    const large = JSON.stringify({
+      type: "prompt",
+      message: "look",
+      images: [{ data: "iVBORw0KGgo=".repeat(30_000) }],
+    });
+    const parts = inputParts(large);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) {
+      expect(part.encoding).toBe("base64");
+      expect(part.data.length).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+    }
+    expect(parts.slice(0, -1).every((part) => part.more === true)).toBe(true);
+    expect(parts.at(-1)?.more).toBeUndefined();
+
+    const joined = Buffer.concat(parts.map((part) => Buffer.from(part.data, "base64"))).toString(
+      "utf8",
+    );
+    expect(joined).toBe(large);
+  });
+});
+
+/** The text of one WebSocket message, which is always JSON between a client and the hub. */
+function textOf(data: RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
+  return data.toString("utf8");
+}
