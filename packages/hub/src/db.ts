@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -74,6 +74,28 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `update session set
        raw_seq = (select coalesce(max(seq), 0) from event where event.session_id = session.id),
        seq_high = (select coalesce(max(seq), 0) from event where event.session_id = session.id)`,
+  ],
+  [
+    // The console's live state that has to outlive a restart (ADR 0029): whether an answer landed
+    // with nobody watching, when anything last happened, and the agent's own session id for resume.
+    `alter table session add column unread integer not null default 0`,
+    `alter table session add column last_activity integer not null default 0`,
+    `alter table session add column agent_session_id text`,
+    // Rows written before the clock existed have only their creation time to count from.
+    `update session set last_activity = created_at`,
+    // What the operator typed while a turn was in flight. Live state rather than events (G3), but on
+    // disk: a deploy must not eat words somebody typed, and nothing about them is history.
+    `create table queue_item (
+       session_id text not null references session (id) on delete cascade,
+       id text not null,
+       position integer not null,
+       text text not null,
+       images text,
+       created_at integer not null,
+       primary key (session_id, id)
+     ) strict`,
+    // Read in order, every time: the queue is small and its order is the whole point.
+    `create index queue_item_order on queue_item (session_id, position)`,
   ],
 ];
 

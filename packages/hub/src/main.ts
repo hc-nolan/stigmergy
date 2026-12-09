@@ -57,6 +57,14 @@ function parseFlags(argv: string[]): HubFlags {
       case "--data-dir":
         flags.dataDir = take("--data-dir");
         break;
+      case "--idle-close": {
+        const minutes = Number(take("--idle-close"));
+        if (!Number.isInteger(minutes) || minutes < 0) {
+          throw new Error("--idle-close needs a number of minutes, or 0 for never");
+        }
+        flags.idleCloseMinutes = minutes;
+        break;
+      }
       default:
         throw new Error(`unknown flag ${flag}`);
     }
