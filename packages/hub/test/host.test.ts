@@ -2,6 +2,7 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import { resolve } from "node:path";
 import {
   type HostdClient,
+  type HostdDescriptor,
   HostdServer,
   hostdDescriptorPath,
   readHostdDescriptor,
@@ -15,9 +16,9 @@ import { connectHostd } from "../src/host.ts";
 // The two halves of `connectHostd` (ADR 0019/0026). A descriptor already on disk is dialled and
 // adopted, so the next hub does not start a second hostd. A descriptor that no longer answers — its
 // process gone, or its port held by something else that takes the connection and never handshakes —
-// is abandoned within the dial deadline, and the hub spawns the workspace hostd instead. That spawn
-// is driven here for real: it is this repo's own hostd under this repo's own Node, with an isolated
-// HOME, and the fake `pi` first on `PATH`, so no agent runs.
+// is given up on at the dial deadline, and the hub spawns the workspace hostd instead. That spawn is
+// driven here for real: this repo's own hostd under this repo's own Node, with an isolated HOME and
+// the fake `pi` first on `PATH`, so no agent runs.
 
 /** The workspace hostd entry the hub spawns until M3's bundle install lands (ADR 0026 §1). */
 const WORKSPACE_HOSTD = resolve(import.meta.dirname, "..", "..", "hostd", "src", "main.ts");
@@ -26,6 +27,7 @@ const TOKEN = "an-isolated-hostd-token";
 
 let iso: Isolation | undefined;
 let client: HostdClient | undefined;
+/** Everything a test opened, closed in the order it was opened. */
 const silent: Socket[] = [];
 const listeners: ReturnType<typeof createServer>[] = [];
 
@@ -40,7 +42,7 @@ afterEach(async () => {
   iso = undefined;
 });
 
-/** A port that accepts a TCP connection and then says nothing, as a taken port looks. */
+/** A port that takes a TCP connection and then says nothing, the way a taken port looks. */
 async function blackhole(): Promise<string> {
   const listener = createServer((socket) => {
     silent.push(socket);
@@ -52,21 +54,28 @@ async function blackhole(): Promise<string> {
   return `tcp://127.0.0.1:${port}`;
 }
 
-function describeHostd(url: string, token = TOKEN): void {
-  if (iso === undefined) throw new Error("no isolation");
-  writeHostdDescriptor(hostdDescriptorPath(FAKE_HOSTD_HASH, iso.env), {
+/** Put a descriptor where `connectHostd` reads it, as a hostd running earlier would have. */
+function describeHostd(isolation: Isolation, url: string): HostdDescriptor {
+  const descriptor: HostdDescriptor = {
     pid: process.pid,
     url,
-    token,
+    token: TOKEN,
     hostdHash: FAKE_HOSTD_HASH,
     protocolVersion: PROTOCOL_VERSION,
     startedAt: Date.now(),
-  });
+  };
+  writeHostdDescriptor(hostdDescriptorPath(FAKE_HOSTD_HASH, isolation.env), descriptor);
+  return descriptor;
+}
+
+function descriptorOnDisk(isolation: Isolation): HostdDescriptor | undefined {
+  return readHostdDescriptor(hostdDescriptorPath(FAKE_HOSTD_HASH, isolation.env));
 }
 
 describe("connectHostd", () => {
   it("adopts a live descriptor without spawning", async () => {
-    iso = useIsolation();
+    const isolation = useIsolation();
+    iso = isolation;
     const server = await HostdServer.listen({
       operations: async () => ({}),
       protocolVersion: PROTOCOL_VERSION,
@@ -74,12 +83,12 @@ describe("connectHostd", () => {
       token: TOKEN,
     });
     try {
-      describeHostd(server.url);
+      describeHostd(isolation, server.url);
 
       client = await connectHostd({
         hostdHash: FAKE_HOSTD_HASH,
         hostdEntry: "/this/must/not/be/spawned",
-        env: iso.env,
+        env: isolation.env,
       });
 
       expect(client.protocolVersion).toBe(PROTOCOL_VERSION);
@@ -89,26 +98,26 @@ describe("connectHostd", () => {
   });
 
   it("spawns a fresh hostd when the descriptor's port never handshakes", async () => {
-    iso = useIsolation();
+    const isolation = useIsolation();
+    iso = isolation;
     const taken = await blackhole();
-    describeHostd(taken);
+    const stale = describeHostd(isolation, taken);
 
     const started = Date.now();
     client = await connectHostd({
       hostdHash: FAKE_HOSTD_HASH,
       hostdEntry: WORKSPACE_HOSTD,
-      env: iso.env,
+      env: isolation.env,
     });
 
-    // The dead descriptor was dialled, given up on at the deadline, and replaced by the hostd the
-    // hub started: nothing waited on the port that never answers.
+    // The dead descriptor was dialled, given up on at the deadline, and written over by the hostd
+    // the hub started: nothing waited on the port that never answers.
     expect(silent.length).toBeGreaterThan(0);
     expect(client.protocolVersion).toBe(PROTOCOL_VERSION);
-    expect(readHostdDescriptor(hostdDescriptorPath(FAKE_HOSTD_HASH, iso.env))?.url).not.toBe(taken);
-    expect(readHostdDescriptor(hostdDescriptorPath(FAKE_HOSTD_HASH, iso.env))?.pid).not.toBe(
-      process.pid,
-    );
-    // One dial deadline plus the spawn, not the ten seconds the poll alone would allow.
+    const fresh = descriptorOnDisk(isolation);
+    expect(fresh?.url).not.toBe(stale.url);
+    expect(fresh?.pid).not.toBe(stale.pid);
+    // A dial deadline plus the spawn, not the ten seconds the poll alone would allow.
     expect(Date.now() - started).toBeLessThan(8_000);
   }, 30_000);
 });

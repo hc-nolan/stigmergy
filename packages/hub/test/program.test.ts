@@ -1,13 +1,18 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piArgv } from "@stigmergy-dev/harness-pi";
-import type { ClientMessage, ClientReply, HubFrame, SessionId } from "@stigmergy-dev/protocol";
+import type {
+  ClientMessage,
+  ClientReply,
+  HubFrame,
+  SessionId,
+  StoredEvent,
+} from "@stigmergy-dev/protocol";
 import {
   FakeHost,
   fakePiEnv,
-  type HostdClient,
+  HostdClient,
   type Isolation,
-  HostdClient as TestHostdClient,
   useIsolation,
 } from "@stigmergy-dev/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,6 +77,11 @@ class Wire {
     return this.frames.find((frame) => isReply(frame) && frame.id === id) as ClientReply;
   }
 
+  /** The followed session's events, in the order this client saw them arrive. */
+  get events(): StoredEvent[] {
+    return this.frames.flatMap((frame) => (frame.type === "event" ? [frame.event] : []));
+  }
+
   close(): void {
     this.#socket.terminate();
   }
@@ -116,7 +126,7 @@ describe("the hub program", () => {
       env: { ...iso.env, ...fakePiEnv(iso.dir, { record }) },
       stopGraceMs: 200,
     });
-    hostd = await TestHostdClient.open(host.connect());
+    hostd = await HostdClient.open(host.connect());
     started = await startHub(
       {
         bind: "127.0.0.1",
@@ -167,12 +177,15 @@ describe("the hub program", () => {
       command: { type: "prompt", text: "Hello world" },
     });
     expect(await wire.reply(3)).toMatchObject({ type: "ok" });
-    await wire.until((frames) =>
-      frames.some((frame) => frame.type === "event" && frame.event.type === "permission"),
-    );
+    // One turn: the operator's message, the agent's reply, and the card the turn stops on.
+    await wire.until(() => wire.events.some((event) => event.type === "permission"));
+    expect(wire.events.flatMap((event) => (event.type === "message" ? [event.role] : []))).toEqual([
+      "user",
+      "assistant",
+    ]);
 
-    // The card the turn stopped on is answered, and the session goes idle: the fake pi ends the tool
-    // call and settles when it hears the verdict.
+    // The card is answered, and the session goes idle: the fake pi ends the tool call and settles
+    // when it hears the verdict.
     wire.send({
       type: "command",
       id: 4,
@@ -180,19 +193,13 @@ describe("the hub program", () => {
       command: { type: "permission", id: "ui1", value: "Allow" },
     });
     expect(await wire.reply(4)).toMatchObject({ type: "ok" });
-    await wire.until((frames) =>
-      frames.some(
-        (frame) =>
-          frame.type === "event" &&
-          frame.event.type === "permission-resolved" &&
-          frame.event.decision === "Allow",
+    await wire.until(() =>
+      wire.events.some(
+        (event) => event.type === "permission-resolved" && event.decision === "Allow",
       ),
     );
-    await wire.until((frames) =>
-      frames.some(
-        (frame) =>
-          frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
-      ),
+    await wire.until(() =>
+      wire.events.some((event) => event.type === "status" && event.status === "idle"),
     );
 
     // What the relay was asked to run, as the agent itself saw it: `--no-session` is what keeps a
