@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@stigmergy-dev/harness-pi": "workspace:*",
     "@stigmergy-dev/protocol": "workspace:*"
   },
   "devDependencies": {

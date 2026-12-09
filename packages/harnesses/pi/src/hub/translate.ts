@@ -15,6 +15,7 @@ import {
   type SubagentInfo,
   summarizeArgs,
   type TodoItem,
+  type TranslatedEvent,
 } from "@stigmergy-dev/protocol";
 import {
   EMPTY_FRAMES,
@@ -25,11 +26,7 @@ import {
   waitingOffset,
 } from "./frames.ts";
 
-/** One event with the time its frame carried, which is what the hub stores as `ts`. */
-export interface TranslatedEvent {
-  event: SessionEvent;
-  ts: number;
-}
+export type { TranslatedEvent };
 
 export interface TranslateState {
   /** The frame in progress, per direction. Nothing else about the agent is remembered. */
@@ -37,8 +34,12 @@ export interface TranslateState {
   status: SessionStatus;
   /** The assistant message being streamed: the id its deltas carry. */
   message?: string;
-  /** The turn's usage, summed over its messages, written when the turn settles. */
-  usage?: Extract<SessionEvent, { type: "usage" }>;
+  /**
+   * The offset the open message started at, which is where the checkpoint has to stay while it
+   * streams: its id is minted from that offset, and nothing in a later frame carries it, so a trial
+   * resume from inside the message could not mint the same id (ADR 0027).
+   */
+  messageAt?: number;
   /** The last subagent snapshot written per tool id, so a repeated one is not stored again. */
   subagents?: Readonly<Record<string, string>>;
 }
@@ -51,7 +52,9 @@ export interface Translation {
   /**
    * The raw offset a driver may persist for this chunk. Never inside a frame: when a part has
    * arrived and its frame has not, this is the offset that frame started at, so storing it here
-   * re-reads the frame whole instead of decoding half a line (see `frames.ts`).
+   * re-reads the frame whole instead of decoding half a line (see `frames.ts`). Never inside a
+   * message either, for the same reason one level up: a resume from there cannot mint the id its
+   * deltas are already stored under (ADR 0027).
    */
   safeOffset: number;
 }
@@ -70,7 +73,7 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
     frames: state.frames,
     status: state.status,
     message: state.message,
-    usage: state.usage,
+    messageAt: state.messageAt,
     subagents: { ...state.subagents },
     events: [],
     coalesce: [],
@@ -120,7 +123,7 @@ interface Draft {
   frames: FramesState;
   status: SessionStatus;
   message?: string | undefined;
-  usage?: Extract<SessionEvent, { type: "usage" }> | undefined;
+  messageAt?: number | undefined;
   subagents: Record<string, string>;
   events: TranslatedEvent[];
   coalesce: string[];
@@ -132,13 +135,18 @@ function finish(draft: Draft): Translation {
     frames: draft.frames,
     status: draft.status,
     ...(draft.message === undefined ? {} : { message: draft.message }),
-    ...(draft.usage === undefined ? {} : { usage: draft.usage }),
+    ...(draft.messageAt === undefined ? {} : { messageAt: draft.messageAt }),
     ...(Object.keys(draft.subagents).length === 0 ? {} : { subagents: draft.subagents }),
   };
   return {
     state,
     events: draft.events,
-    safeOffset: draft.safeOffset,
+    // An open message pins the checkpoint to where it started: everything the driver stored from
+    // there on is what a resume is about to translate again (ADR 0027).
+    safeOffset:
+      draft.messageAt === undefined
+        ? draft.safeOffset
+        : Math.min(draft.safeOffset, draft.messageAt),
     ...(draft.coalesce.length === 0 ? {} : { coalesce: draft.coalesce }),
   };
 }
@@ -225,7 +233,10 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
 
     case "message_start": {
       const name = str((record.message as Json | undefined)?.role);
-      if (name === "assistant") draft.message = `m${offset}`;
+      if (name === "assistant") {
+        draft.message = `m${offset}`;
+        draft.messageAt = offset;
+      }
       return;
     }
 
@@ -235,15 +246,18 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
       if (update === undefined || delta === undefined) return;
       // If `message_start` never arrived, the first delta opens the message: the id must not be
       // the delta's own offset, or `message_end` would write a different message than the one the
-      // deltas stream into and coalescing would find nothing to delete.
-      draft.message ??= `m${offset}`;
+      // deltas stream into and coalescing would find nothing to delete. The offset the message
+      // opened at is also the checkpoint it pins (ADR 0027).
+      if (draft.message === undefined) {
+        draft.message = `m${offset}`;
+        draft.messageAt ??= offset;
+      }
       const messageId = draft.message;
       if (update.type === "thinking_delta") {
         draft.events.push({ ts, event: { type: "thinking", messageId, text: delta } });
       } else if (update.type === "text_delta") {
         draft.events.push({ ts, event: { type: "delta", messageId, text: delta } });
       }
-      draft.usage = usageOf(record.usage) ?? draft.usage;
       return;
     }
 
@@ -270,8 +284,13 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
       }
       draft.coalesce.push(id);
       delete draft.message;
-      // pi's usage is per assistant response, so a turn's numbers are the sum of its messages'.
-      draft.usage = addUsage(draft.usage, usageOf(message.usage) ?? usageOf(record.usage));
+      delete draft.messageAt;
+      // Usage is written per message rather than summed over the turn: a number that spans frames,
+      // like a sum, is state a rebuilt translator cannot recover, and the checkpoint could not
+      // then move between two messages of one turn (ADR 0027). A turn's cost is the sum of the
+      // usage events in it, which is a read the hub or a client can do.
+      const usage = usageOf(message.usage) ?? usageOf(record.usage);
+      if (usage !== undefined) draft.events.push({ ts, event: usage });
       const stop = str(message.stopReason);
       const failure = str(message.errorMessage);
       if (stop === "error") {
@@ -371,10 +390,6 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
     }
 
     case "agent_settled": {
-      if (draft.usage !== undefined) {
-        draft.events.push({ ts, event: draft.usage });
-        delete draft.usage;
-      }
       if (record.aborted === true) {
         draft.events.push({
           ts,
@@ -625,25 +640,6 @@ function usageOf(value: unknown): Extract<SessionEvent, { type: "usage" }> | und
     ...(input === undefined ? {} : { input }),
     ...(output === undefined ? {} : { output }),
     ...(costUsd === undefined ? {} : { costUsd }),
-  };
-}
-
-/** A turn's usage: every message's numbers, added up. */
-function addUsage(
-  total: Extract<SessionEvent, { type: "usage" }> | undefined,
-  next: Extract<SessionEvent, { type: "usage" }> | undefined,
-): Extract<SessionEvent, { type: "usage" }> | undefined {
-  if (next === undefined) return total;
-  if (total === undefined) return next;
-  const input = (total.input ?? 0) + (next.input ?? 0);
-  const output = (total.output ?? 0) + (next.output ?? 0);
-  // Money, so not the float noise of adding 0.1 and 0.2.
-  const costUsd = Math.round(((total.costUsd ?? 0) + (next.costUsd ?? 0)) * 1e6) / 1e6;
-  return {
-    type: "usage",
-    ...(input === 0 ? {} : { input }),
-    ...(output === 0 ? {} : { output }),
-    ...(costUsd === 0 ? {} : { costUsd }),
   };
 }
 

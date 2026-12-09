@@ -1,4 +1,5 @@
-// The pi harness: what it can do, and the translator that reads its frames (ADR 0023).
+// The pi harness: what it can do, the translator that reads its frames, and its command mapping
+// (ADR 0023).
 
 export * from "./hub/frames.ts";
 export * from "./hub/harness.ts";
