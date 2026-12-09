@@ -35,6 +35,15 @@ export interface SessionRecord {
   rawSeq: number;
   /** The highest `seq` ever minted for this session, kept when rows are truncated or coalesced. */
   seqHigh: number;
+  /**
+   * A turn ended with nobody following the session and the operator has not opened the answer yet.
+   * The desk sorts on it, and the idle sweep refuses to close a session that has one (ADR 0029).
+   */
+  unread: boolean;
+  /** Epoch ms of the last real activity: a committed event or a command. Never an adoption. */
+  lastActivity: number;
+  /** The harness's own session id, when it has one. Resume takes it; nothing durable is keyed by it. */
+  agentSessionId?: string;
 }
 
 export interface NewSession {
@@ -55,9 +64,13 @@ interface SessionRow {
   raw_offset: number;
   raw_seq: number;
   seq_high: number;
+  unread: number;
+  last_activity: number;
+  agent_session_id: string | null;
 }
 
-const COLUMNS = "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high";
+const COLUMNS =
+  "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity, agent_session_id";
 
 function toRecord(row: SessionRow): SessionRecord {
   return {
@@ -70,6 +83,9 @@ function toRecord(row: SessionRow): SessionRecord {
     rawOffset: row.raw_offset,
     rawSeq: row.raw_seq,
     seqHigh: row.seq_high,
+    unread: row.unread === 1,
+    lastActivity: row.last_activity,
+    ...(row.agent_session_id === null ? {} : { agentSessionId: row.agent_session_id }),
   };
 }
 
@@ -89,9 +105,11 @@ export function createSession(
     rawOffset: 0,
     rawSeq: 0,
     seqHigh: 0,
+    unread: false,
+    lastActivity: now,
   };
   db.prepare(
-    "insert into session (id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "insert into session (id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     record.id,
     record.host,
@@ -102,6 +120,8 @@ export function createSession(
     record.rawOffset,
     record.rawSeq,
     record.seqHigh,
+    0,
+    record.lastActivity,
   );
   return record;
 }
@@ -193,5 +213,31 @@ export function rewindRawOffset(db: Database, id: SessionId, offset = 0): void {
   const result = db
     .prepare("update session set raw_offset = ?, raw_seq = 0 where id = ?")
     .run(offset, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/** Mark a session read or unread. Following a session is the read (ADR 0029). */
+export function setUnread(db: Database, id: SessionId, unread: boolean): void {
+  const result = db.prepare("update session set unread = ? where id = ?").run(unread ? 1 : 0, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/**
+ * Move the session's clock: a committed event, a command, a spawn. Monotonic, so a batch that lands
+ * out of order cannot drag it back — and adoption never calls it, because a redeploy must not hand
+ * every parked session a fresh window (ADR 0029).
+ */
+export function touchSession(db: Database, id: SessionId, now: number = Date.now()): void {
+  const result = db
+    .prepare("update session set last_activity = max(last_activity, ?) where id = ?")
+    .run(now, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/** Remember the harness's own session id, for a resume the harness can do later. */
+export function setAgentSessionId(db: Database, id: SessionId, agentSessionId: string): void {
+  const result = db
+    .prepare("update session set agent_session_id = ? where id = ?")
+    .run(agentSessionId, id);
   if (result.changes === 0) throw new Error(`no such session: ${id}`);
 }

@@ -23,6 +23,7 @@ import {
   HarnessRegistry,
   type HubServer,
   inputParts,
+  listQueue,
   MAX_PAGE,
   openDatabase,
   type SessionRecord,
@@ -70,6 +71,8 @@ interface OpenOptions {
   spawn?: boolean;
   /** Write a small web build into the isolation and serve it. */
   web?: boolean;
+  /** Minutes of quiet before an idle agent is stopped. Absent: the server's default, which is off. */
+  idleCloseMinutes?: number;
 }
 
 /** A hub with one session on the fake host, listening on a free loopback port. */
@@ -97,6 +100,9 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
     registry: options.registry ?? new HarnessRegistry(),
     hostName: "box",
     ...(webRoot === undefined ? {} : { webRoot }),
+    ...(options.idleCloseMinutes === undefined
+      ? {}
+      : { idleCloseMinutes: options.idleCloseMinutes }),
   });
   fixture = { iso, host, client, db, log, hub, session };
   return fixture;
@@ -565,6 +571,280 @@ describe("serving the web build", () => {
     // screen (ADR 0008).
     expect((await fetch(`${opened.hub.url}/missing.js`)).status).toBe(404);
   });
+});
+
+describe("the operator's queue", () => {
+  it("holds a prompt typed during a turn, and sends it when the turn settles", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    // The fake pi blocks on a permission card, so the turn is still in flight.
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "and then this" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    // It is the hub holding it, not the agent: the queue says so, and the transcript does not.
+    expect(wire.of("queue").at(-1)?.items).toEqual([
+      expect.objectContaining({ text: "and then this" }),
+    ]);
+    const texts = () =>
+      kinds(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events, "message")
+        .filter((event) => event.role === "user")
+        .map((event) => event.text);
+    expect(texts()).toEqual(["Hello world"]);
+
+    // Answering the card settles the turn, and the queue goes down by itself.
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await untilLogged(opened, () => texts().length === 2);
+    expect(texts()[1]).toBe("and then this");
+    await wire.until(() => wire.of("queue").at(-1)?.items.length === 0);
+  }, 30_000);
+
+  it("sends one now on request, and refuses to send what is no longer waiting", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "go now" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const item = wire.of("queue").at(-1)?.items[0];
+    expect(item?.text).toBe("go now");
+
+    // `steer` is pi's, so the hub takes the command and writes the prompt while the turn runs.
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "queueSteer", id: item?.id as string },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 4));
+    await untilLogged(opened, (events) =>
+      kinds(events, "message").some((event) => event.role === "user" && event.text === "go now"),
+    );
+    expect(wire.of("queue").at(-1)?.items).toEqual([]);
+
+    // The same item, again: it is gone, and the hub says so rather than answering `ok`.
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId: opened.session.id,
+      command: { type: "queueRemove", id: item?.id as string },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 5));
+    expect(wire.of("error").at(-1)?.error.code).toBe("not-found");
+  }, 30_000);
+});
+
+describe("the idle sweep", () => {
+  const MINUTES = 15;
+
+  it("is off unless a window was asked for", async () => {
+    const opened = await open();
+    expect(await opened.hub.sweepIdle(Date.now() + 24 * 60 * 60_000)).toEqual([]);
+  }, 20_000);
+
+  it("stops a session that has been quiet, and never one with something to lose", async () => {
+    const opened = await open({ idleCloseMinutes: MINUTES });
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    // The card has to be up before it can be answered: an answer that arrives first is written to
+    // the agent with no dialog to settle, and the session waits for a card nobody will see.
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await untilLogged(opened, (events) =>
+      kinds(events, "status").some((event) => event.status === "idle"),
+    );
+
+    const later = Date.now() + (MINUTES + 1) * 60_000;
+    // A client is watching, so nothing is stopped under it.
+    expect(await opened.hub.sweepIdle(later)).toEqual([]);
+
+    // Nobody is watching now, and the answer is unread: that is what the desk is for, so it stays.
+    wire.send({ type: "unfollow", id: 5, sessionId: opened.session.id });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 5));
+    opened.db.prepare("update session set unread = 1 where id = ?").run(opened.session.id);
+    expect(await opened.hub.sweepIdle(later)).toEqual([]);
+
+    // Read it, and the same sweep stops the agent — leaving the row and the transcript alone.
+    opened.db.prepare("update session set unread = 0 where id = ?").run(opened.session.id);
+    expect(await opened.hub.sweepIdle(later)).toEqual([opened.session.id]);
+    expect(getSession(opened.db, opened.session.id)?.status).toBe("exited");
+    const notices = kinds(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+      "notice",
+    );
+    expect(notices.at(-1)?.message).toContain("nothing to do");
+    // The transcript is still there: closing means stopping the process (G1).
+    expect(
+      kinds(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events, "message")
+        .length,
+    ).toBeGreaterThan(0);
+  }, 30_000);
+});
+
+describe("the queue's failure paths", () => {
+  it("sends one message per settle, and keeps the rest waiting", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    for (const [index, text] of ["first", "second"].entries()) {
+      wire.send({
+        type: "command",
+        id: 10 + index,
+        sessionId: opened.session.id,
+        command: { type: "prompt", text },
+      });
+      await wire.until((frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 10 + index),
+      );
+    }
+    expect(
+      wire
+        .of("queue")
+        .at(-1)
+        ?.items.map((item) => item.text),
+    ).toEqual(["first", "second"]);
+
+    // The turn settles: exactly one goes down, and the other is still the hub's.
+    wire.send({
+      type: "command",
+      id: 20,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    const users = () =>
+      kinds(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events, "message")
+        .filter((event) => event.role === "user")
+        .map((event) => event.text);
+    await untilLogged(opened, () => users().includes("first"));
+    expect(users()).not.toContain("second");
+    expect(
+      wire
+        .of("queue")
+        .at(-1)
+        ?.items.map((item) => item.text),
+    ).toEqual(["second"]);
+  }, 30_000);
+
+  it("puts a message back when the write to the agent fails", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "keep me" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const item = wire.of("queue").at(-1)?.items[0];
+
+    // hostd is gone, so the write cannot land at all: the hub tells the client it failed, and the
+    // words are back where they were rather than being taken by a send that never happened.
+    opened.client.close();
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "queueSteer", id: item?.id as string },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 4));
+    expect(wire.of("error").at(-1)?.error.code).toBe("failed");
+    expect(listQueue(opened.db, opened.session.id).map((queued) => queued.text)).toEqual([
+      "keep me",
+    ]);
+  }, 30_000);
+
+  it("puts a message back when the agent refuses it, rather than swallowing it", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "keep me" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    // The relay is gone, so nothing can take the message: it stays in the queue, and the session
+    // says once that it ended with words still waiting rather than dropping them.
+    await opened.client.call("relay.stop", { sessionId: opened.session.id });
+    await untilTrue(() => getSession(opened.db, opened.session.id)?.status === "exited");
+    await untilTrue(
+      () =>
+        kinds(
+          opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+          "notice",
+        ).filter((notice) => notice.message.includes("still waiting")).length === 1,
+    );
+    expect(listQueue(opened.db, opened.session.id).map((queued) => queued.text)).toEqual([
+      "keep me",
+    ]);
+  }, 30_000);
+});
+
+describe("an answer nobody was watching", () => {
+  it("marks the session unread, and following it is the read", async () => {
+    const opened = await open();
+    // A client that drives the session but does not follow it: nobody is watching the transcript.
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "session"));
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "Hello world" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    // The card is answered from the same unwatched connection, and the turn settles.
+    await untilLogged(opened, (events) => kinds(events, "permission").length > 0);
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await untilLogged(opened, (events) =>
+      kinds(events, "status").some((event) => event.status === "idle"),
+    );
+    await untilTrue(() => getSession(opened.db, opened.session.id)?.unread === true);
+
+    // Following it is the read: the flag clears, and the row a follower gets says so.
+    const reader = await following(opened.hub, opened.session.id);
+    expect(getSession(opened.db, opened.session.id)?.unread).toBe(false);
+    expect(
+      reader
+        .of("session")
+        .map((frame) => frame.session.unread)
+        .at(-1),
+    ).not.toBe(true);
+  }, 30_000);
 });
 
 describe("a prompt too long for one record", () => {

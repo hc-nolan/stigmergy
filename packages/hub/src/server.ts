@@ -23,6 +23,7 @@ import {
   type ClientCommand,
   type ClientErrorCode,
   type CommandFrame,
+  type CommandFrames,
   type EventsQuery,
   type Harness,
   type HarnessInfo,
@@ -45,7 +46,18 @@ import { adoptSessions, startDriver } from "./adopt.ts";
 import type { Database } from "./db.ts";
 import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
+import { DEFAULT_IDLE_CLOSE_MINUTES, type IdleCandidate, idleForClose } from "./idle.ts";
 import { inputParts } from "./input.ts";
+import {
+  editQueued,
+  enqueue,
+  headOfQueue,
+  listQueue,
+  removeQueued,
+  restoreQueued,
+  takeQueued,
+  toQueuedMessage,
+} from "./queue.ts";
 import type { HarnessRegistry } from "./registry.ts";
 import {
   createSession,
@@ -54,6 +66,8 @@ import {
   MAX_LIST,
   type SessionRecord,
   setSessionStatus,
+  setUnread,
+  touchSession,
 } from "./sessions.ts";
 import { pathnameOf, respondText, serveStatic } from "./static.ts";
 
@@ -69,7 +83,7 @@ const TOKEN_PATH = "/token";
  * satisfies this, as it satisfies the driver's `RelayReader` — dialling or spawning a hostd is the
  * caller's job, so the server never learns that a transport exists.
  */
-export type HostConnection = RelayReader & RelayWriter & HostSpawn;
+export type HostConnection = RelayReader & RelayWriter & HostSpawn & HostStop;
 
 /** The one write the server makes: a command's frame, or one part of one, for a session's agent. */
 export interface RelayWriter {
@@ -77,6 +91,14 @@ export interface RelayWriter {
     op: "relay.input",
     params: { sessionId: SessionId; frame: string; encoding?: "base64"; more?: true },
   ): { result: Promise<{ offset: number }> };
+}
+
+/** The one operation the idle sweep needs: stopping an agent nobody is using (ADR 0029). */
+export interface HostStop {
+  request(
+    op: "relay.stop",
+    params: { sessionId: SessionId },
+  ): { result: Promise<{ stopped: boolean }> };
 }
 
 /** The two operations a spawn and its harness list need beyond the driver's read. */
@@ -107,6 +129,11 @@ export interface HubServerOptions {
   bind?: string;
   /** 0 picks a free port, which is what a test and a launched hub both want. */
   port?: number;
+  /**
+   * Minutes of quiet before an idle session's agent is stopped, or `0` for never. Off by default:
+   * the M2 exit check is measured with no agent killed under the operator (ADR 0029).
+   */
+  idleCloseMinutes?: number;
 }
 
 export interface HubServer {
@@ -122,6 +149,11 @@ export interface HubServer {
    * `failure` set: re-adopting it is a later slice, and this is where it reads why (ADR 0025).
    */
   readonly drivers: ReadonlyMap<SessionId, Driver>;
+  /**
+   * Stop the agents of sessions that are idle, unwanted and safe to stop, and return which. Called
+   * on a timer when `idleCloseMinutes` is above zero, and directly by a test (ADR 0029).
+   */
+  sweepIdle(now?: number): Promise<readonly SessionId[]>;
   /** Stop every driver and close the server. The hostd connection is the caller's to close. */
   close(): Promise<void>;
 }
@@ -169,6 +201,22 @@ class Hub implements HubServer {
   #inventory: Inventory | undefined;
   /** The installed harnesses the client may spawn, from that inventory. */
   #harnessList: HarnessInfo[] = [];
+  /**
+   * Cards waiting on the operator, per session, from the events: a permission or a question with no
+   * answer yet. A session with one is never idle-closed (ADR 0029), and the desk will read this.
+   */
+  readonly #pendingCards = new Map<SessionId, Set<string>>();
+  /**
+   * Sessions with a drain in flight. The row's status only becomes `running` once the agent says
+   * so, so two settles arriving in that gap would otherwise send two messages as one (ADR 0029).
+   */
+  readonly #flushing = new Set<SessionId>();
+  /** Sessions already told that they ended with messages waiting, so the notice is said once. */
+  readonly #stranded = new Set<SessionId>();
+  /** Minutes of quiet before an idle agent is stopped; `0` never is. */
+  readonly #idleCloseMinutes: number;
+  /** The sweep's timer, when it runs. */
+  #sweep: NodeJS.Timeout | undefined;
   #closing: Promise<void> | undefined;
 
   constructor(options: HubServerOptions) {
@@ -180,6 +228,7 @@ class Hub implements HubServer {
     this.#webRoot = options.webRoot;
     this.#bind = options.bind ?? "127.0.0.1";
     this.#port = options.port ?? 0;
+    this.#idleCloseMinutes = options.idleCloseMinutes ?? DEFAULT_IDLE_CLOSE_MINUTES;
     this.token = options.token ?? randomBytes(32).toString("hex");
     this.http = createServer((request, response) => this.#serve(request, response));
     this.#wss = new WebSocketServer({ noServer: true });
@@ -238,6 +287,15 @@ class Hub implements HubServer {
       registry: this.#registry,
       onCommit: (sessionId, events) => this.#onCommit(sessionId, events),
     });
+    // The idle sweep is off unless a window was asked for (ADR 0029). It looks far more often than
+    // it acts, so a session that goes quiet is stopped promptly rather than on a coarse boundary.
+    if (this.#idleCloseMinutes > 0) {
+      this.#sweep = setInterval(
+        () => void this.sweepIdle().catch(() => {}),
+        Math.max(1_000, (this.#idleCloseMinutes * 60_000) / 15),
+      );
+      this.#sweep.unref();
+    }
   }
 
   close(): Promise<void> {
@@ -246,6 +304,7 @@ class Hub implements HubServer {
   }
 
   async #shut(): Promise<void> {
+    if (this.#sweep !== undefined) clearInterval(this.#sweep);
     const listening = new Promise<void>((resolve) => this.http.close(() => resolve()));
     // Nothing in flight is a client we owe a response: the drivers are stopping and every socket
     // here is about to be terminated, so waiting for keep-alive to lapse is a hang, not patience.
@@ -253,6 +312,8 @@ class Hub implements HubServer {
     for (const connection of this.#connections) connection.socket.terminate();
     this.#connections.clear();
     this.#followers.clear();
+    this.#pendingCards.clear();
+    this.#stranded.clear();
     const drivers = [...this.#drivers.values()];
     this.#drivers.clear();
     await Promise.all(drivers.map((driver) => driver.stop()));
@@ -486,6 +547,10 @@ class Hub implements HubServer {
       );
       return;
     }
+    // The queue is the hub's own state (ADR 0029): a prompt typed while a turn is in flight waits
+    // here rather than in the agent, and the three queue commands never reach the harness at all.
+    if (await this.#queued(connection, id, session, harness, command)) return;
+
     const frames = harness.command(command, this.#sessionInfo(session, harness));
     if (!Array.isArray(frames)) {
       this.#send(
@@ -650,9 +715,13 @@ class Hub implements HubServer {
     // an earlier `follow` left behind.
     connection.cursor.set(sessionId, cursor);
     this.#send(connection, this.#sessionFrame(session));
-    // The queue is M2: the frame exists because the protocol promises it, and an empty one is the
-    // only honest thing to send until there is a queue to send.
-    this.#send(connection, { type: "queue", sessionId, items: [] });
+    // The queue is live state, so a client that attaches is sent the whole of it (ADR 0029). Reading
+    // a session is also what makes it read: an answer nobody had opened is opened by following it.
+    this.#send(connection, this.#queueFrame(sessionId));
+    if (session.unread) {
+      setUnread(this.#db, sessionId, false);
+      this.#broadcastSession(sessionId);
+    }
     this.#send(connection, { type: "ok", id });
   }
 
@@ -675,6 +744,12 @@ class Hub implements HubServer {
     if (followers !== undefined) {
       for (const connection of [...followers]) this.#deliver(connection, sessionId, events);
     }
+    // A committed batch is real activity; adoption and a restart are not (ADR 0029).
+    const newest = events.at(-1);
+    if (newest !== undefined) touchSession(this.#db, sessionId, newest.ts);
+    // A card with no answer keeps a session out of the idle sweep, and is what a desk will sort on.
+    for (const event of events) trackCard(this.#pendingCards, sessionId, event);
+
     let ended: SessionStatus | undefined;
     for (const event of events) if (event.type === "status") ended = event.status;
     if (ended === undefined) return;
@@ -683,7 +758,15 @@ class Hub implements HubServer {
     const session = getSession(this.#db, sessionId);
     if (session === undefined) return;
     setSessionStatus(this.#db, sessionId, ended);
+    // An answer that lands with nobody watching is what the desk is for (ADR 0029).
+    const settled = ended === "idle" || ended === "exited" || ended === "error";
+    const watched = (this.#followers.get(sessionId)?.size ?? 0) > 0;
+    if (settled && !watched) setUnread(this.#db, sessionId, true);
     this.#broadcastSession(sessionId);
+    // The turn is over, so the next queued message goes down now rather than when someone looks.
+    // On `error` and `exited` the send is still attempted: the process may be there, and the
+    // restore path is what makes a relay that is not harmless rather than lossy.
+    void this.#drain(sessionId);
   }
 
   /** One committed batch to one follower: every event it does not have, in `seq` order. */
@@ -768,7 +851,243 @@ class Hub implements HubServer {
       createdAt: session.createdAt,
       status: session.status,
       busy: session.status === "running",
+      ...(session.unread ? { unread: true } : {}),
+      ...(session.agentSessionId === undefined ? {} : { agentSessionId: session.agentSessionId }),
     };
+  }
+
+  /** The queue as a client reads it: the whole list, in the order it will be sent. */
+  #queueFrame(sessionId: SessionId): HubFrame {
+    return {
+      type: "queue",
+      sessionId,
+      items: listQueue(this.#db, sessionId).map(toQueuedMessage),
+    };
+  }
+
+  /** Told to every follower, because it is rewritten wholesale rather than appended to (G3). */
+  #broadcastQueue(sessionId: SessionId): void {
+    const frame = this.#queueFrame(sessionId);
+    for (const connection of this.#followers.get(sessionId) ?? []) this.#send(connection, frame);
+  }
+
+  // The queue ------------------------------------------------------------------------------------
+
+  /**
+   * A command the hub answers itself, and `true` when it did. A prompt with a turn in flight is
+   * enqueued; `queueEdit` and `queueRemove` edit what is waiting; `queueSteer` takes an item out and
+   * sends it now, which is why it needs the harness's `steer` and the other two need nothing.
+   */
+  async #queued(
+    connection: Connection,
+    id: number,
+    session: SessionRecord,
+    harness: Harness,
+    command: ClientCommand,
+  ): Promise<boolean> {
+    switch (command.type) {
+      case "prompt": {
+        if (session.status !== "running") return false;
+        enqueue(this.#db, session.id, {
+          text: command.text,
+          ...(command.images === undefined ? {} : { images: command.images }),
+        });
+        touchSession(this.#db, session.id);
+        this.#broadcastQueue(session.id);
+        this.#send(connection, { type: "ok", id });
+        return true;
+      }
+      case "queueEdit": {
+        if (!editQueued(this.#db, session.id, command.id, command.text)) {
+          this.#send(connection, errorFrame(id, "not-found", `no queued message ${command.id}`));
+          return true;
+        }
+        this.#broadcastQueue(session.id);
+        this.#send(connection, { type: "ok", id });
+        return true;
+      }
+      case "queueRemove": {
+        if (!removeQueued(this.#db, session.id, command.id)) {
+          this.#send(connection, errorFrame(id, "not-found", `no queued message ${command.id}`));
+          return true;
+        }
+        this.#broadcastQueue(session.id);
+        this.#send(connection, { type: "ok", id });
+        return true;
+      }
+      case "queueSteer": {
+        const item = takeQueued(this.#db, session.id, command.id);
+        if (item === undefined) {
+          this.#send(connection, errorFrame(id, "not-found", `no queued message ${command.id}`));
+          return true;
+        }
+        this.#broadcastQueue(session.id);
+        const frames = harness.command(
+          {
+            type: "prompt",
+            text: item.text,
+            ...(item.images === undefined ? {} : { images: item.images }),
+          },
+          this.#sessionInfo(session, harness),
+        );
+        if (!Array.isArray(frames)) {
+          // Nothing to carry it: put it back rather than lose what the operator typed.
+          restoreQueued(this.#db, session.id, item);
+          this.#broadcastQueue(session.id);
+          this.#send(
+            connection,
+            errorFrame(id, "unsupported", `${harness.name} has no channel for a prompt`),
+          );
+          return true;
+        }
+        try {
+          await this.#write(session.id, frames);
+        } catch (error) {
+          // The agent took nothing, so the words go back where they were: the operator typed them
+          // once, and losing them here is the one failure that is not recoverable from the log.
+          restoreQueued(this.#db, session.id, item);
+          this.#broadcastQueue(session.id);
+          this.#send(
+            connection,
+            errorFrame(id, "failed", `the agent refused it: ${String(error)}`),
+          );
+          return true;
+        }
+        touchSession(this.#db, session.id);
+        this.#send(connection, { type: "ok", id });
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Send the head of the queue, if there is one. Called when a turn settles: one at a time, in
+   * order, and never while the agent is still starting the previous one — the row's status is what
+   * says it is running, and a second settle that arrives before it would otherwise send two.
+   */
+  async #drain(sessionId: SessionId): Promise<void> {
+    // One drain at a time per session: a second settle before the agent has said `running` must
+    // not take the next message as well and send two as one.
+    if (this.#flushing.has(sessionId)) return;
+    this.#flushing.add(sessionId);
+    try {
+      await this.#drainOne(sessionId);
+    } finally {
+      this.#flushing.delete(sessionId);
+    }
+  }
+
+  async #drainOne(sessionId: SessionId): Promise<void> {
+    const session = getSession(this.#db, sessionId);
+    if (session === undefined) return;
+    // A turn in flight is what the queue waits for. An agent that errored a turn may still be
+    // there, so `error` is tried and the restore path covers a relay that is not. `exited` is not
+    // tried at all: the process is gone by definition, and a write it never reads would take the
+    // words with it. That case leaves the queue and says so once.
+    if (session.status === "running" || session.status === "starting") return;
+    if (session.status === "exited") {
+      if (!this.#stranded.has(sessionId) && headOfQueue(this.#db, sessionId) !== undefined) {
+        this.#stranded.add(sessionId);
+        this.#log.append(sessionId, {
+          type: "notice",
+          level: "warning",
+          message: "the session ended with messages still waiting; they are in its queue",
+        });
+      }
+      return;
+    }
+    const harness = this.#registry.get(session.harness);
+    if (harness === undefined) return;
+    const head = headOfQueue(this.#db, sessionId);
+    if (head === undefined) return;
+    // Out of the queue first: a crash between here and the write loses a message, and can never
+    // send one twice (ADR 0029).
+    const item = takeQueued(this.#db, sessionId, head.id);
+    if (item === undefined) return;
+    this.#broadcastQueue(sessionId);
+    let frames: CommandFrames | undefined;
+    try {
+      frames = harness.command(
+        {
+          type: "prompt",
+          text: item.text,
+          ...(item.images === undefined ? {} : { images: item.images }),
+        },
+        this.#sessionInfo(session, harness),
+      );
+    } catch (error) {
+      frames = undefined;
+      this.#log.append(sessionId, {
+        type: "notice",
+        level: "error",
+        message: `a queued message could not be sent: ${String(error)}`,
+      });
+    }
+    if (frames === undefined || !Array.isArray(frames)) {
+      restoreQueued(this.#db, sessionId, item);
+      this.#broadcastQueue(sessionId);
+      this.#log.append(sessionId, {
+        type: "notice",
+        level: "warning",
+        message: `a queued message could not be sent: ${harness.name} has no channel for a prompt`,
+      });
+      return;
+    }
+    try {
+      await this.#write(sessionId, frames);
+      touchSession(this.#db, sessionId);
+    } catch (error) {
+      restoreQueued(this.#db, sessionId, item);
+      this.#broadcastQueue(sessionId);
+      this.#log.append(sessionId, {
+        type: "notice",
+        level: "error",
+        message: `a queued message could not be sent: ${String(error)}`,
+      });
+    }
+  }
+
+  // The idle sweep --------------------------------------------------------------------------------
+
+  /**
+   * Stop the agents of sessions nobody wants, and say which. The predicate is `idleForClose`; this
+   * only assembles what it needs and then does the one thing "close" can mean here — stop the relay
+   * — leaving the row, the transcript and the status behind (ADR 0029).
+   */
+  async sweepIdle(now: number = Date.now()): Promise<readonly SessionId[]> {
+    const windowMs = this.#idleCloseMinutes * 60_000;
+    if (windowMs <= 0) return [];
+    const stopped: SessionId[] = [];
+    for (const session of listSessions(this.#db, MAX_LIST)) {
+      const candidate: IdleCandidate = {
+        session,
+        followers: this.#followers.get(session.id)?.size ?? 0,
+        pendingCards: this.#pendingCards.get(session.id)?.size ?? 0,
+        queued: listQueue(this.#db, session.id).length,
+        busy: session.status === "running",
+      };
+      if (!idleForClose(candidate, now, windowMs)) continue;
+      // The driver first: stopping the relay under a reader would end its loop on a connection
+      // error, and the notice below is what the session should say.
+      await this.#drivers.get(session.id)?.stop();
+      this.#drivers.delete(session.id);
+      try {
+        await this.#host.request("relay.stop", { sessionId: session.id }).result;
+      } catch {
+        // The relay is already gone, which is the state this was reaching for.
+      }
+      setSessionStatus(this.#db, session.id, "exited");
+      this.#log.append(session.id, {
+        type: "notice",
+        level: "info",
+        message: `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
+      });
+      this.#broadcastSession(session.id);
+      stopped.push(session.id);
+    }
+    return stopped;
   }
 
   #send(connection: Connection, frame: HubFrame): void {
@@ -778,6 +1097,36 @@ class Hub implements HubServer {
       if (error) connection.socket.terminate();
     });
   }
+}
+
+/**
+ * The cards a session is waiting on: added when one is raised, dropped when it is answered or
+ * closed. A set per session rather than a count, because a replayed event must not count twice.
+ */
+function trackCard(
+  pending: Map<SessionId, Set<string>>,
+  sessionId: SessionId,
+  event: StoredEvent,
+): void {
+  const id = "id" in event && typeof event.id === "string" ? event.id : undefined;
+  if (id === undefined) return;
+  const cards = pending.get(sessionId) ?? new Set<string>();
+  switch (event.type) {
+    case "permission":
+    case "question":
+    case "desk-prompt":
+      cards.add(id);
+      break;
+    case "permission-resolved":
+    case "question-closed":
+    case "desk-prompt-closed":
+      cards.delete(id);
+      break;
+    default:
+      return;
+  }
+  if (cards.size === 0) pending.delete(sessionId);
+  else pending.set(sessionId, cards);
 }
 
 /**
@@ -795,9 +1144,11 @@ const REQUIRED_CAPABILITY: Record<ClientCommand["type"], Capability | undefined>
   prompt: undefined,
   steer: undefined,
   followUp: undefined,
-  queueEdit: "followUp",
-  queueRemove: "followUp",
-  queueSteer: "followUp",
+  // The queue is the hub's own state, so editing or dropping an item asks nothing of the agent.
+  // Sending one now interrupts the turn, which is exactly what `steer` means (ADR 0029).
+  queueEdit: undefined,
+  queueRemove: undefined,
+  queueSteer: "steer",
   abort: "abort",
   permission: "permissions",
   answer: "questions",

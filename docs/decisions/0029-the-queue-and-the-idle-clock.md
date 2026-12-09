@@ -33,10 +33,14 @@ While one is in flight it is enqueued. `queueEdit` replaces an item's text, `que
 control is absent and the item becomes the next one, because the client renders what the harness
 declares and nothing else (G9).
 
-**Draining is one at a time, on the turn settling.** When the harness reports `idle`, `exited` or
-`error`, the hub sends the head as a prompt and does not send another until the agent has said it is
-running — v0.1's flush flag, kept because an agent that settles twice would otherwise send two
-messages as one.
+**Draining is one at a time, on the turn settling.** When the harness reports `idle` or `error`, the
+hub sends the head as a prompt and does not send another until the agent has said it is running —
+v0.1's flush flag, kept because an agent that settles twice would otherwise send two messages as one.
+An `error` is tried because the process may still be there, and the restore path covers a relay that
+is not. `exited` is not tried at all: the process is gone by definition, so the queue stays and one
+notice says the session ended with messages still waiting. (Amended while implementing this slice: an
+attempted write into a stopped relay can be accepted by the transport and lost, which is the one
+failure the queue exists to prevent.)
 
 **Unread is an answer nothing was watching.** A turn that settles while no client follows the session
 marks it unread; following the session clears it. It rides on the session row and the session frame,

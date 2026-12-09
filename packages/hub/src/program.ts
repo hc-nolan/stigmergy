@@ -20,6 +20,11 @@ export interface HubFlags {
   webRoot: string;
   host: string;
   dataDir?: string;
+  /**
+   * Minutes of quiet before an idle agent is stopped, or `0` for never — the default, so the M2
+   * exit check runs with nothing killed under the operator (ADR 0029).
+   */
+  idleCloseMinutes?: number;
 }
 
 /** What the program started, and the one call that stops it again. */
@@ -44,6 +49,7 @@ export async function startHub(flags: HubFlags, hostd: HostdClient): Promise<Sta
     bind: flags.bind,
     port: flags.port,
     ...(flags.token === undefined ? {} : { token: flags.token }),
+    ...(flags.idleCloseMinutes === undefined ? {} : { idleCloseMinutes: flags.idleCloseMinutes }),
   });
   return {
     hub,
