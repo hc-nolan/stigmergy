@@ -34,6 +34,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0027](0027-a-checkpoint-is-a-pair.md)       | A checkpoint is a pair: the raw offset and the last `seq`             |
 | [0028](0028-pi-bridge-waits.md)              | The pi bridge waits for the cut-over, and is a spawn mode             |
 | [0029](0029-the-queue-and-the-idle-clock.md) | The queue, unread and idle-close are the hub's live state             |
+| [0030](0030-an-answer-is-for-a-card.md)      | An answer is for a card the hub raised, or it is refused              |
 
 New records copy this shape:
 
