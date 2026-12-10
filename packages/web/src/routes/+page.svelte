@@ -5,6 +5,7 @@ import type { Capability, ClientCommand, HarnessName } from "@stigmergy-dev/prot
 import { onMount } from "svelte";
 import Composer from "../lib/Composer.svelte";
 import { HubClient } from "../lib/hub.svelte.ts";
+import Queue from "../lib/Queue.svelte";
 import { buildRows } from "../lib/rows.ts";
 import SessionList from "../lib/SessionList.svelte";
 import Transcript from "../lib/Transcript.svelte";
@@ -20,6 +21,7 @@ onMount(() => {
 const session = $derived(hub.sessions.find((held) => held.id === hub.opened));
 const transcript = $derived(hub.opened === undefined ? undefined : hub.transcript(hub.opened));
 const rows = $derived(transcript === undefined ? [] : buildRows(transcript.events));
+const queued = $derived(hub.opened === undefined ? [] : hub.queue(hub.opened));
 
 /**
  * What a harness offers that this build has no control for. It is shown as reported, not
@@ -45,6 +47,24 @@ async function prompt(text: string): Promise<boolean> {
   const sessionId = hub.opened;
   if (sessionId === undefined) return false;
   return hub.command(sessionId, { type: "prompt", text });
+}
+
+async function editQueued(id: string, text: string): Promise<boolean> {
+  const sessionId = hub.opened;
+  if (sessionId === undefined) return false;
+  return hub.queueCommand(sessionId, { type: "queueEdit", id, text });
+}
+
+async function removeQueued(id: string): Promise<boolean> {
+  const sessionId = hub.opened;
+  if (sessionId === undefined) return false;
+  return hub.queueCommand(sessionId, { type: "queueRemove", id });
+}
+
+async function steerQueued(id: string): Promise<boolean> {
+  const sessionId = hub.opened;
+  if (sessionId === undefined) return false;
+  return hub.queueCommand(sessionId, { type: "queueSteer", id });
 }
 
 async function spawn(harness: HarnessName, cwd: string): Promise<void> {
@@ -109,7 +129,14 @@ async function spawn(harness: HarnessName, cwd: string): Promise<void> {
         onolder={() => hub.older(session.id)}
         oncommand={command}
       />
-      <Composer onsend={prompt} />
+      <Queue
+        items={queued}
+        capabilities={session.capabilities}
+        onedit={editQueued}
+        onremove={removeQueued}
+        onsteer={steerQueued}
+      />
+      <Composer onsend={prompt} busy={session.busy} />
     {/if}
   </main>
 </div>
