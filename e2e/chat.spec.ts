@@ -270,3 +270,54 @@ test("queues what is typed during a turn, and edits or drops it", async ({ page 
   await expect(page.getByTestId("session-status")).toHaveText("idle");
   expect(problems).toEqual([]);
 });
+
+test("renders an agent's markdown, and refuses a link it should not follow", async ({
+  page,
+}, testInfo) => {
+  // The rendering path has one security property — agent text never becomes markup the client did
+  // not write — and it is only testable in the browser. The fake pi's `markdown` turn answers with a
+  // heading, a fence, emphasis, a link to follow and a `javascript:` href to refuse.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  await form.getByTestId("cwd-input").fill(process.cwd());
+  await form.getByTestId("spawn-button").click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  const composer = page.getByTestId("composer");
+  await composer.fill("show me markdown");
+  await composer.press("Enter");
+
+  const rendered = page.getByTestId("markdown").last();
+  await expect(rendered).toBeVisible();
+  // A heading is a paragraph with a level, not an `h2` element: the transcript owns its outline.
+  await expect(rendered.locator("p.h")).toHaveText("What changed");
+  await expect(rendered.locator("h1, h2, h3")).toHaveCount(0);
+  // The fence is verbatim, `#` line and all, inside a code element.
+  await expect(rendered.locator("pre code")).toContainText("# not a heading, but a comment");
+  await expect(rendered.locator("pre code")).toContainText("const answer = 42;");
+  // Inline shapes.
+  await expect(rendered.locator("strong")).toHaveText("strong");
+  await expect(rendered.locator("em")).toHaveText("emphasis");
+  await expect(rendered.locator("li")).toHaveCount(2);
+
+  // A link a client may follow is a link, and it cannot keep this page's window.
+  const safe = rendered.locator('a[href="https://example.com/x"]');
+  await expect(safe).toHaveText("safe link");
+  await expect(safe).toHaveAttribute("target", "_blank");
+  await expect(safe).toHaveAttribute("rel", "noopener noreferrer");
+
+  // A `javascript:` href is not a link at all: the words stay words, and nothing injectable exists.
+  await expect(rendered.locator('a[href^="javascript"]')).toHaveCount(0);
+  await expect(rendered).toContainText("hostile one");
+  await expect(rendered.locator("script, iframe, object, embed")).toHaveCount(0);
+
+  // Settle the turn so the session is not left waiting on its card.
+  const card = page.getByTestId("permission-card").last();
+  await card.getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+});

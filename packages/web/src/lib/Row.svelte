@@ -2,6 +2,7 @@
 // One event, as the transcript shows it. Every kind has a row: the ones this build cannot
 // answer say so, and none of them pretends to be a control.
 import type { ClientCommand } from "@stigmergy-dev/protocol";
+import Markdown from "./Markdown.svelte";
 import PermissionCard from "./PermissionCard.svelte";
 import type { Row } from "./rows.ts";
 
@@ -17,7 +18,12 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
         <p>{row.thinking}</p>
       </details>
     {/if}
-    <p class="text">{row.text}</p>
+    <!-- An agent's answer is markdown; the operator's own words are shown exactly as typed. -->
+    {#if row.role === "assistant"}
+      <Markdown text={row.text} />
+    {:else}
+      <p class="text">{row.text}</p>
+    {/if}
   </div>
 {:else if row.type === "streaming"}
   <div class="row streaming" class:quiet={row.thinking} data-testid="row-streaming">
