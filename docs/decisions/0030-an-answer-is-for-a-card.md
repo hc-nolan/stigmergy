@@ -29,18 +29,31 @@ it stores cards and forwards answers, so the pairing has to be made explicit her
 
 ## Decision
 
-**The hub answers only cards it has raised and not settled.** `permission` and `answer` commands are
-refused with `not-found` when the id is not in the session's open-card set, and nothing is written to
-the relay. Every other command is unaffected.
+**The hub answers only cards it has raised and not settled, of the kind the answer settles.** A
+`permission` command is refused with `not-found` unless the id is an open permission; an `answer` is
+refused unless it is an open question. Desk prompts are tracked and never answerable. Nothing is
+written to the relay on a refusal. Every other command is unaffected.
 
-- The set lives in the hub's memory, keyed per session, and is kept current from committed events:
-  a card event adds its id, a settlement event removes it (`packages/hub/src/cards.ts`).
+- The set lives in the hub's memory, keyed per session, as a map of id to kind and deadline, and is
+  kept current from committed events: a raised event adds its id, a settlement event removes it
+  (`packages/hub/src/cards.ts`).
+- **The kind matters, not just the id.** One set of ids would accept a `permission` carrying a
+  question's or a desk prompt's id, which is the same silent drop in a smaller costume.
+- **A card expires when the agent stops waiting for it.** A timed-out permission raises no settlement
+  event — the harness simply gives up — so a card carrying `timeoutMs` is live for that long and no
+  longer. Without it the hub would keep approving answers for a dialog nobody is holding, and keep
+  the session out of the idle sweep for as long as the process runs.
 - It is **read back from the log on first use**, per session, when the hub has not seen that session's
   events yet. A restart empties memory while the agent is still blocked on the card it raised before
   the restart, and refusing that answer would be the same loss in the other direction. The query is
   bounded by the number of cards the session has raised, not by its events.
+- **A miss is only evidence once the driver has caught up.** Adoption truncates the log to the
+  session's checkpoint before re-deriving (ADR 0027), so a card can be missing from the log until the
+  driver recovers it, however recently it was raised. Until that session's driver has committed once,
+  an unknown id is forwarded rather than refused: a possible silent drop is better than a certain
+  loss, and the client sees no error it cannot act on.
 - The same set decides whether the idle sweep may stop a session (ADR 0029), so the two readings of
-  "waiting on the operator" cannot disagree.
+  "waiting on the operator" cannot disagree — including on a card that has expired.
 
 ## Consequences
 
@@ -56,5 +69,8 @@ the relay. Every other command is unaffected.
   which the pi frames do not offer.
 - A card settled while the hub is down is still open when it comes back: the settlement event is in
   the raw log, so the driver's re-derivation repairs the set on the first commit.
-- Desk prompts are tracked in the same set. They are reported, not answerable, so nothing answers
-  them today; when something does, the same check applies.
+- Desk prompts are tracked in the same set and are not answerable, so a command carrying one's id is
+  refused. When a desk prompt becomes answerable, its kind joins the two that are.
+- Before a session's first commit the hub cannot tell an invented id from a card it is about to
+  recover, so it forwards. That window is small (one commit) and honest, but it means the guard is a
+  guarantee about _settled_ knowledge, not about the instant after a restart.

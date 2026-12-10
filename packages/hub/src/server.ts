@@ -43,7 +43,7 @@ import {
 } from "@stigmergy-dev/protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { adoptSessions, startDriver } from "./adopt.ts";
-import { openCards, trackCard } from "./cards.ts";
+import { type CardKind, isOpen, type OpenCard, openCards, pruneCards, trackCard } from "./cards.ts";
 import type { Database } from "./db.ts";
 import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
@@ -206,7 +206,13 @@ class Hub implements HubServer {
    * Cards waiting on the operator, per session, from the events: a permission or a question with no
    * answer yet. A session with one is never idle-closed (ADR 0029), and the desk will read this.
    */
-  readonly #pendingCards = new Map<SessionId, Set<string>>();
+  readonly #pendingCards = new Map<SessionId, Map<string, OpenCard>>();
+  /**
+   * Sessions whose driver has committed since this hub started. Before that, a driver is still
+   * re-deriving from the raw log (ADR 0027), so a card it has not recovered yet is not evidence the
+   * agent never raised one.
+   */
+  readonly #caughtUp = new Set<SessionId>();
   /**
    * Sessions with a drain in flight. The row's status only becomes `running` once the agent says
    * so, so two settles arriving in that gap would otherwise send two messages as one (ADR 0029).
@@ -314,6 +320,7 @@ class Hub implements HubServer {
     this.#connections.clear();
     this.#followers.clear();
     this.#pendingCards.clear();
+    this.#caughtUp.clear();
     this.#stranded.clear();
     const drivers = [...this.#drivers.values()];
     this.#drivers.clear();
@@ -762,6 +769,7 @@ class Hub implements HubServer {
     const newest = events.at(-1);
     if (newest !== undefined) touchSession(this.#db, sessionId, newest.ts);
     // A card with no answer keeps a session out of the idle sweep, and is what a desk will sort on.
+    this.#caughtUp.add(sessionId);
     this.#trackCards(sessionId, events);
 
     let ended: SessionStatus | undefined;
@@ -1071,7 +1079,7 @@ class Hub implements HubServer {
    * the agent is still blocked on a card it raised before it (ADR 0030). Every event afterwards keeps
    * the same set current, so it is read once per session per process.
    */
-  #cards(sessionId: SessionId): Set<string> {
+  #cards(sessionId: SessionId): Map<string, OpenCard> {
     const held = this.#pendingCards.get(sessionId);
     if (held !== undefined) return held;
     const cards = openCards(this.#db, sessionId);
@@ -1091,7 +1099,15 @@ class Hub implements HubServer {
    */
   #answersCard(sessionId: SessionId, command: ClientCommand): boolean {
     if (command.type !== "permission" && command.type !== "answer") return true;
-    return this.#cards(sessionId).has(command.id);
+    // A permission settles a permission; a question's answer settles a question. A desk prompt is
+    // reported, not answerable, and a mismatched id would travel down the relay to no pending
+    // request at all (ADR 0030).
+    const kind: CardKind = command.type === "permission" ? "permission" : "question";
+    if (isOpen(this.#cards(sessionId), command.id, kind, Date.now())) return true;
+    // A session with a driver that has not committed yet is still being re-derived: adoption
+    // truncates to the checkpoint and a card can sit past it (ADR 0027), so the answer goes down
+    // rather than being refused on evidence the hub does not have yet.
+    return this.#drivers.has(sessionId) && !this.#caughtUp.has(sessionId);
   }
 
   // The idle sweep --------------------------------------------------------------------------------
@@ -1109,7 +1125,7 @@ class Hub implements HubServer {
       const candidate: IdleCandidate = {
         session,
         followers: this.#followers.get(session.id)?.size ?? 0,
-        pendingCards: this.#cards(session.id).size,
+        pendingCards: pruneCards(this.#cards(session.id), now).size,
         queued: listQueue(this.#db, session.id).length,
         busy: session.status === "running",
       };

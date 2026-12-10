@@ -779,6 +779,90 @@ describe("answering a card", () => {
     expect(wire.of("error").find((frame) => frame.id === 3)?.error.code).toBe("not-found");
   });
 
+  it("refuses an answer for the wrong kind of card", async () => {
+    // A desk prompt is reported, not answerable, and its id means nothing to a permission. Both are
+    // tracked, so the guard has to read the kind and not only the id (ADR 0030).
+    const opened = await open({
+      spawn: false,
+      seeded: [{ type: "desk-prompt", id: "desk1", kind: "confirm" }],
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "desk1", value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 5));
+    expect(wire.of("error").find((frame) => frame.id === 5)?.error.code).toBe("not-found");
+  });
+
+  it("lets a card the agent has given up on expire", async () => {
+    // A timed-out permission raises no settlement event: the harness simply stops waiting. A card
+    // that never expires would approve answers for a dialog nobody is holding, and keep the session
+    // out of the idle sweep for as long as the hub runs.
+    const expired: SessionEvent = {
+      type: "permission",
+      id: "ui-timed-out",
+      kind: "confirm",
+      title: "Run a command",
+      timeoutMs: 1_000,
+    };
+    const minutes = 15;
+    const opened = await open({ spawn: false, seeded: [expired], idleCloseMinutes: minutes });
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 6,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: expired.id, value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 6));
+    expect(wire.of("error").find((frame) => frame.id === 6)?.error.code).toBe("not-found");
+
+    // And it is not something to lose, so the sweep may stop the agent it left behind — once nobody
+    // is watching, which is what the sweep is for.
+    wire.send({ type: "unfollow", id: 10, sessionId: opened.session.id });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 10));
+    opened.db
+      .prepare("update session set status = 'idle', last_activity = ? where id = ?")
+      .run(Date.now() - (minutes + 1) * 60_000, opened.session.id);
+    expect(await opened.hub.sweepIdle(Date.now())).toEqual([opened.session.id]);
+  }, 20_000);
+
+  it("forwards an answer while the driver is still reading the raw log", async () => {
+    // Adoption truncates the log to the checkpoint and re-derives from the raw frames (ADR 0027), so
+    // a card can sit past that checkpoint and be missing from the log until the driver recovers it.
+    // In that window absence is not evidence: the answer goes down rather than being refused, which
+    // is the whole point of the read-back.
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+
+    wire.send({
+      type: "command",
+      id: 7,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui-written-back", value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => (frame.type === "ok" || frame.type === "error") && frame.id === 7),
+    );
+    expect(wire.of("error").find((frame) => frame.id === 7)).toBeUndefined();
+
+    // Once the driver has committed, the hub knows what this session has raised, and an id it never
+    // raised is refused.
+    await prompt(wire, opened.session.id, 8);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 9,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui-after-catchup", value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 9));
+    expect(wire.of("error").find((frame) => frame.id === 9)?.error.code).toBe("not-found");
+  }, 20_000);
+
   it("forgets a card once it is settled", async () => {
     const opened = await open({ spawn: false, seeded: [CARD] });
     const wire = await following(opened.hub, opened.session.id);
