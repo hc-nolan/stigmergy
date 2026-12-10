@@ -64,7 +64,7 @@ export function parseInline(text: string): Inline[] {
   let last = 0;
   const re = new RegExp(INLINE_SOURCE, "g");
   for (let match = re.exec(text); match !== null; match = re.exec(text)) {
-    const raw = match[0];
+    const raw = match[0] ?? "";
     if (raw.length === 0) {
       // A zero-length match would spin forever; skip the character.
       re.lastIndex += 1;

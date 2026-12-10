@@ -5,6 +5,8 @@
 // Built-in turns, chosen by words in the prompt (several can combine):
 //   (any)            "Hello world", then a `bash` call held on an `extension_ui_request` until
 //                    `extension_ui_response`, which ends the turn
+//   markdown         a markdown answer instead of "Hello world": a heading, a fence, emphasis, a
+//                    link, and a `javascript:` href that a client must not render as a link
 //   ponder           thinking deltas before the answer
 //   detach           a detached subagent run instead: a receipt, the answer, the turn ends
 //   delegate         a subagent run with repeated progress snapshots
@@ -19,6 +21,26 @@ import { exitAfterFlush } from "../script.ts";
 import { FAKE_PI_ENV, FAKE_PI_VERSION } from "./env.ts";
 
 type Json = Record<string, unknown>;
+
+/**
+ * An answer with everything the transcript's reader has to survive: a heading, a fence that looks
+ * like markdown, emphasis, a link a client may follow, and a href it must refuse to.
+ */
+const MARKDOWN_ANSWER = [
+  "## What changed",
+  "",
+  "A fence, **strong**, *emphasis* and `inline code`.",
+  "",
+  "```ts",
+  "# not a heading, but a comment",
+  "const answer = 42;",
+  "```",
+  "",
+  "- one",
+  "- two",
+  "",
+  "A [safe link](https://example.com/x) and a [hostile one](javascript:alert(1)).",
+].join("\n");
 
 const env = process.env;
 
@@ -236,6 +258,8 @@ function prompt(command: Json): void {
 
   out({ type: "message_start", message: { role: "assistant", content: [] } });
   const ponder = text.includes("ponder");
+  const markdown = text.includes("markdown");
+  const answer = markdown ? MARKDOWN_ANSWER : "Hello world";
   if (ponder) {
     for (const delta of ["weighing ", "it up"]) {
       out({
@@ -244,7 +268,9 @@ function prompt(command: Json): void {
       });
     }
   }
-  for (const delta of ["Hello ", "world"]) {
+  // "Hello world" still streams in two deltas, because a test reads that shape; the markdown
+  // fixture goes in one piece, because what is under test there is the rendering.
+  for (const delta of markdown ? [answer] : ["Hello ", "world"]) {
     out({
       type: "message_update",
       assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
@@ -256,7 +282,7 @@ function prompt(command: Json): void {
       role: "assistant",
       content: [
         ...(ponder ? [{ type: "thinking", thinking: "weighing it up" }] : []),
-        { type: "text", text: "Hello world" },
+        { type: "text", text: answer },
       ],
     },
   });
