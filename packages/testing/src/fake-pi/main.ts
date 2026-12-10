@@ -14,6 +14,8 @@
 //   clear the plan   a todo call that empties the list
 //   empty weather    a tool whose details hold an empty `tasks` that is not a plan
 //   background       an extension's own message, as one plain string
+//   desk             a dialog only the host's own screen can answer: raised, then answered there a
+//                    moment later, so a client sees both the raised and the closed state
 
 import { writeFileSync } from "node:fs";
 import { runFake } from "../fake-process.ts";
@@ -26,6 +28,9 @@ type Json = Record<string, unknown>;
  * An answer with everything the transcript's reader has to survive: a heading, a fence that looks
  * like markdown, emphasis, a link a client may follow, and a href it must refuse to.
  */
+/** How long the fake host's "screen" takes to answer its own dialog. */
+const DESK_ANSWER_MS = 700;
+
 const MARKDOWN_ANSWER = [
   "## What changed",
   "",
@@ -298,6 +303,30 @@ function prompt(command: Json): void {
   if (text.includes("clear the plan")) clearedTodo();
   if (text.includes("empty weather")) weather();
   if (text.includes("background")) backgroundReport();
+  if (text.includes("desk")) {
+    // A method this build does not know is a desk prompt: only the host's own screen can answer it.
+    // It is answered there a moment later, which is what a real host dialog does — nothing in the
+    // hub can settle it.
+    out({
+      type: "extension_ui_request",
+      id: "ui-desk",
+      method: "user_editor",
+      title: "Edit on the host's screen",
+    });
+    // Answered on the host's screen: pi says nothing about the choice, and the turn simply ends.
+    setTimeout(() => {
+      out({
+        type: "tool_execution_end",
+        toolCallId: "t1",
+        toolName: "bash",
+        result: { content: [{ type: "text", text: "a.txt" }] },
+        isError: false,
+        durationMs: 12,
+      });
+      settle(false);
+    }, DESK_ANSWER_MS);
+    return;
+  }
   // The turn waits on a dialog until the caller answers it.
   out({
     type: "extension_ui_request",
