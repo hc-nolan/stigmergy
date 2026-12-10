@@ -351,7 +351,9 @@ test("says so when the agent is stopped on a dialog only the host can answer", a
   // No control: it is not this build's to answer.
   await expect(desk.getByRole("button")).toHaveCount(0);
 
-  // Answered where it lives, and the row says so rather than sitting there as if it were still open.
-  await expect(desk).toContainText("answered there");
+  // Gone with its turn: the row stops claiming to wait, without pretending to know the verdict.
+  await expect(desk).toContainText("no longer open");
+  await expect(desk).toContainText("not part of this record");
+  await expect(desk).not.toContainText("waiting on a dialogue");
   await expect(page.getByTestId("session-status")).toHaveText("idle");
 });

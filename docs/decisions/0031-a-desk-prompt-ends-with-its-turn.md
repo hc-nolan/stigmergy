@@ -42,8 +42,11 @@ it is answered, the turn resumes and ends normally (`agent_settled`, or the agen
 
 ## Consequences
 
-- A desk prompt row now closes. The transcript says the dialog is gone, not what was chosen in it:
-  what the operator decided on that screen is not part of this record, and the row says so.
+- A desk prompt row now closes — and says only that. The turn ending is not the same as the dialog
+  being answered: an abort or a crash ends the turn with the dialog unanswered, and the log cannot
+  tell the two apart. So the row reads "no longer open — the turn ended", and adds that what was
+  chosen there is not part of this record. Claiming a verdict this build never saw is the one thing
+  a transcript must not do.
 - The idle sweep sees the card go. A session whose only card was a desk prompt becomes eligible for
   a stop as soon as its turn ends, which is what "nothing to lose" should mean.
 - A harness whose host-screen dialogs _do_ report a verdict can keep the same event and skip the

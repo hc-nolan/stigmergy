@@ -57,7 +57,10 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     <p class="desk-line">
       <span class="badge">on the host's screen</span>
       {#if row.closed}
-        <span class="quiet">answered there, and the turn went on.</span>
+        <!-- The turn ending is the only signal there is, and it does not say the dialog was
+             answered: it may have been aborted, or the agent may have exited. Claiming a verdict
+             this build never saw is the one thing a transcript must not do. -->
+        <span class="quiet">no longer open — the turn ended.</span>
       {:else}
         <span>waiting on a dialogue this build cannot answer.</span>
       {/if}
@@ -67,6 +70,7 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
       {row.kind === "custom"
         ? "It is a dialog an extension raised: reported, not answerable."
         : `It is a ${row.kind} dialog the agent opened on the host: reported, not answerable.`}
+      {#if row.closed}What was chosen there is not part of this record.{/if}
     </p>
   </div>
 {:else if row.type === "notice"}

@@ -492,6 +492,23 @@ describe("dialogs and notices", () => {
     expect(ran.offsets[2]).toBe(120);
   });
 
+  it("closes a desk prompt when the agent exits without one", () => {
+    // A dialog is not answered just because the process died: an operator who killed the agent, or
+    // an agent that crashed mid-dialog, leaves a card that must still stop being open (ADR 0031).
+    const ran = run([
+      chunk(0, record("out", { type: "extension_ui_request", id: "ui9", method: "user_editor" })),
+      chunk(40, { ts: 6, exit: { code: 0, signal: null } }),
+    ]);
+
+    expect(lines(ran.events)).toEqual([
+      { type: "desk-prompt", id: "ui9", kind: "custom" },
+      { type: "desk-prompt-closed", id: "ui9" },
+      { type: "status", status: "exited" },
+    ]);
+    expect(ran.state.desk).toBeUndefined();
+    expect(ran.state.deskAt).toBeUndefined();
+  });
+
   it("reports a response for a desk id as closing it, not as a resolved permission", () => {
     // Nobody writes this today — the hub never answers a desk prompt — but if something did, naming
     // a permission card that never existed would be a lie in the transcript.
