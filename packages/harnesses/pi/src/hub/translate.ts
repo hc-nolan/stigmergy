@@ -42,6 +42,17 @@ export interface TranslateState {
   messageAt?: number;
   /** The last subagent snapshot written per tool id, so a repeated one is not stored again. */
   subagents?: Readonly<Record<string, string>>;
+  /**
+   * The ids of desk prompts raised and not settled, and the offset the first of them came from.
+   *
+   * A desk prompt is a dialog only the host's own screen can answer, and the agent is blocked on it,
+   * so nothing else arrives while one is open. That is why the checkpoint may be pinned there: it
+   * costs no re-reading, and it keeps the ids, which no later frame mentions. Without the pin a
+   * restart would forget which id was a desk prompt and report its settlement as a permission that
+   * never existed (ADR 0027, 0031).
+   */
+  desk?: readonly string[];
+  deskAt?: number;
 }
 
 export interface Translation {
@@ -75,6 +86,8 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
     message: state.message,
     messageAt: state.messageAt,
     subagents: { ...state.subagents },
+    desk: [...(state.desk ?? [])],
+    deskAt: state.deskAt,
     events: [],
     coalesce: [],
     safeOffset: chunk.next,
@@ -87,6 +100,7 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
     const flushed = flushFrames(state.frames);
     draft.frames = flushed.state;
     for (const frame of flushed.frames) onFrame(draft, frame);
+    closeDesk(draft, record.ts);
     draft.status = "exited";
     draft.events.push({
       ts: record.ts,
@@ -125,6 +139,8 @@ interface Draft {
   message?: string | undefined;
   messageAt?: number | undefined;
   subagents: Record<string, string>;
+  desk: string[];
+  deskAt?: number | undefined;
   events: TranslatedEvent[];
   coalesce: string[];
   safeOffset: number;
@@ -137,16 +153,19 @@ function finish(draft: Draft): Translation {
     ...(draft.message === undefined ? {} : { message: draft.message }),
     ...(draft.messageAt === undefined ? {} : { messageAt: draft.messageAt }),
     ...(Object.keys(draft.subagents).length === 0 ? {} : { subagents: draft.subagents }),
+    ...(draft.desk.length === 0 ? {} : { desk: draft.desk }),
+    ...(draft.deskAt === undefined ? {} : { deskAt: draft.deskAt }),
   };
   return {
     state,
     events: draft.events,
-    // An open message pins the checkpoint to where it started: everything the driver stored from
-    // there on is what a resume is about to translate again (ADR 0027).
-    safeOffset:
-      draft.messageAt === undefined
-        ? draft.safeOffset
-        : Math.min(draft.safeOffset, draft.messageAt),
+    // An open message or an open desk prompt pins the checkpoint to where it started: everything the
+    // driver stored from there on is what a resume is about to translate again (ADR 0027).
+    safeOffset: Math.min(
+      draft.safeOffset,
+      draft.messageAt ?? draft.safeOffset,
+      draft.deskAt ?? draft.safeOffset,
+    ),
     ...(draft.coalesce.length === 0 ? {} : { coalesce: draft.coalesce }),
   };
 }
@@ -202,11 +221,30 @@ function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
   if (type === "extension_ui_response") {
     const id = str(record.id);
     if (id === undefined) return;
+    // A response for an id this translator raised as a desk prompt settles a desk prompt. Reporting
+    // it as a resolved permission would name a card that never existed, and leave the desk prompt
+    // open in the transcript for the rest of the session.
+    if (draft.desk.includes(id)) {
+      draft.desk = draft.desk.filter((held) => held !== id);
+      if (draft.desk.length === 0) draft.deskAt = undefined;
+      draft.events.push({ ts, event: { type: "desk-prompt-closed", id } });
+      return;
+    }
     draft.events.push({
       ts,
       event: { type: "permission-resolved", id, decision: decisionOf(record) },
     });
   }
+}
+
+/**
+ * Settle every desk prompt the turn had open. It is not an answer — the hub never learns what the
+ * operator chose on the host's screen — only that the dialog is gone and the turn moved on.
+ */
+function closeDesk(draft: Draft, ts: number): void {
+  for (const id of draft.desk) draft.events.push({ ts, event: { type: "desk-prompt-closed", id } });
+  draft.desk = [];
+  draft.deskAt = undefined;
 }
 
 function decisionOf(record: Json): string {
@@ -373,7 +411,7 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
     }
 
     case "extension_ui_request": {
-      onDialog(draft, record, ts);
+      onDialog(draft, record, ts, offset);
       return;
     }
 
@@ -390,6 +428,9 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
     }
 
     case "agent_settled": {
+      // The turn is over, so any dialog it had open is gone: a desk prompt is answered on the host's
+      // own screen, which tells the hub nothing, and the turn ending is the only signal there is.
+      closeDesk(draft, ts);
       if (record.aborted === true) {
         draft.events.push({
           ts,
@@ -470,7 +511,7 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
  * accepts a value or `cancelled` for each of them (ADR 0023). `notify` is a notice; the
  * fire-and-forget setters are live state the hub shows elsewhere, so they are not events.
  */
-function onDialog(draft: Draft, record: Json, ts: number): void {
+function onDialog(draft: Draft, record: Json, ts: number, offset: number): void {
   const method = str(record.method);
   const id = str(record.id);
   if (method === undefined || id === undefined) return;
@@ -501,6 +542,8 @@ function onDialog(draft: Draft, record: Json, ts: number): void {
   if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor") {
     // A method this build does not know: reported, not answerable, which is the honest state.
     const unknownTitle = str(record.title);
+    if (!draft.desk.includes(id)) draft.desk.push(id);
+    draft.deskAt ??= offset;
     draft.events.push({
       ts,
       event: {

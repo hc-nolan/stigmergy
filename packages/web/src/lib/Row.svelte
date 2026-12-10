@@ -51,11 +51,28 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     this build does not have: reported, not answerable.
   </p>
 {:else if row.type === "desk-prompt"}
-  <p class="row reported" data-testid="row-desk-prompt">
-    The agent is waiting on a {row.kind} dialog on the host's own screen{#if row.title !==
-    undefined}: “{row.title}”{/if}. It can only be answered there: reported, not answerable.
-    {#if row.closed}<span class="quiet">It has since closed.</span>{/if}
-  </p>
+  <!-- A dialog the host's own screen owns. The turn is stopped until someone answers it there, so
+       the row says that rather than offering a control that could not work (G6, ADR 0031). -->
+  <div class="row reported desk" data-testid="row-desk-prompt">
+    <p class="desk-line">
+      <span class="badge">on the host's screen</span>
+      {#if row.closed}
+        <!-- The turn ending is the only signal there is, and it does not say the dialog was
+             answered: it may have been aborted, or the agent may have exited. Claiming a verdict
+             this build never saw is the one thing a transcript must not do. -->
+        <span class="quiet">no longer open — the turn ended.</span>
+      {:else}
+        <span>waiting on a dialogue this build cannot answer.</span>
+      {/if}
+    </p>
+    {#if row.title !== undefined}<p class="desk-title">“{row.title}”</p>{/if}
+    <p class="desk-why">
+      {row.kind === "custom"
+        ? "It is a dialog an extension raised: reported, not answerable."
+        : `It is a ${row.kind} dialog the agent opened on the host: reported, not answerable.`}
+      {#if row.closed}What was chosen there is not part of this record.{/if}
+    </p>
+  </div>
 {:else if row.type === "notice"}
   <p class="row notice {row.level}" data-testid="row-notice">{row.message}</p>
 {:else if row.type === "status"}
@@ -166,6 +183,33 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
   }
 
   .notice,
+  .desk {
+    border: 1px solid var(--card);
+    border-radius: 0.5rem;
+    padding: 0.4rem 0.55rem;
+  }
+
+  .desk-line,
+  .desk-title,
+  .desk-why {
+    margin: 0 0 0.2rem;
+  }
+
+  .desk-line {
+    display: flex;
+    gap: 0.4rem;
+    align-items: baseline;
+    flex-wrap: wrap;
+  }
+
+  .desk-title {
+    color: var(--ink);
+  }
+
+  .desk-why {
+    margin-bottom: 0;
+  }
+
   .reported,
   .status,
   .footer {

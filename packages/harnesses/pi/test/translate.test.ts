@@ -25,20 +25,24 @@ function chunk(offset: number, value: RawRecord): RawChunk {
 interface Run {
   events: TranslatedEvent[];
   coalesce: string[][];
+  /** The checkpoint each chunk left behind: what a resume would start from. */
+  offsets: number[];
   state: TranslateState;
 }
 
 function run(chunks: RawChunk[], state: TranslateState = initialTranslateState()): Run {
   const events: TranslatedEvent[] = [];
   const coalesce: string[][] = [];
+  const offsets: number[] = [];
   let current = state;
   for (const item of chunks) {
     const translation = translate(current, item);
     events.push(...translation.events);
     if (translation.coalesce !== undefined) coalesce.push(translation.coalesce);
+    offsets.push(translation.safeOffset);
     current = translation.state;
   }
-  return { events, coalesce, state: current };
+  return { events, coalesce, offsets, state: current };
 }
 
 const lines = (events: TranslatedEvent[]): SessionEvent[] => events.map((item) => item.event);
@@ -454,6 +458,69 @@ describe("dialogs and notices", () => {
       { type: "notice", level: "warning", message: "Command blocked" },
       // setStatus is live state, not a transcript line; an unknown method is reported.
       { type: "desk-prompt", id: "ui5", kind: "custom", title: "New" },
+    ]);
+  });
+
+  it("pins the checkpoint while a desk prompt is open, and closes it when the turn ends", () => {
+    // A dialog only the host's screen can answer blocks the turn, and pi never says what was chosen
+    // there: the turn ending is the only signal that the dialog is gone. Left open it would sit in
+    // the transcript for the rest of the session, holding the session out of the idle sweep too
+    // (ADR 0030, 0031).
+    const ran = run([
+      chunk(0, record("out", { type: "turn_start" })),
+      chunk(
+        40,
+        record("out", {
+          type: "extension_ui_request",
+          id: "ui9",
+          method: "user_editor",
+          title: "New",
+        }),
+      ),
+      chunk(80, record("out", { type: "agent_settled", aborted: false })),
+    ]);
+
+    expect(lines(ran.events)).toEqual([
+      { type: "status", status: "running", since: 1000 },
+      { type: "desk-prompt", id: "ui9", kind: "custom", title: "New" },
+      { type: "desk-prompt-closed", id: "ui9" },
+      { type: "status", status: "idle" },
+    ]);
+    // Pinned at the frame that raised it while it is open, and free again once the turn ends: a
+    // resume from there re-reads the frame that named the id.
+    expect(ran.offsets[1]).toBe(40);
+    expect(ran.offsets[2]).toBe(120);
+  });
+
+  it("closes a desk prompt when the agent exits without one", () => {
+    // A dialog is not answered just because the process died: an operator who killed the agent, or
+    // an agent that crashed mid-dialog, leaves a card that must still stop being open (ADR 0031).
+    const ran = run([
+      chunk(0, record("out", { type: "extension_ui_request", id: "ui9", method: "user_editor" })),
+      chunk(40, { ts: 6, exit: { code: 0, signal: null } }),
+    ]);
+
+    expect(lines(ran.events)).toEqual([
+      { type: "desk-prompt", id: "ui9", kind: "custom" },
+      { type: "desk-prompt-closed", id: "ui9" },
+      { type: "status", status: "exited" },
+    ]);
+    expect(ran.state.desk).toBeUndefined();
+    expect(ran.state.deskAt).toBeUndefined();
+  });
+
+  it("reports a response for a desk id as closing it, not as a resolved permission", () => {
+    // Nobody writes this today — the hub never answers a desk prompt — but if something did, naming
+    // a permission card that never existed would be a lie in the transcript.
+    const ran = run([
+      chunk(0, record("out", { type: "extension_ui_request", id: "ui9", method: "user_editor" })),
+      chunk(40, record("in", { type: "extension_ui_response", id: "ui9", value: "done" })),
+      chunk(80, record("in", { type: "extension_ui_response", id: "ui1", value: "Allow" })),
+    ]);
+    expect(lines(ran.events)).toEqual([
+      { type: "desk-prompt", id: "ui9", kind: "custom" },
+      { type: "desk-prompt-closed", id: "ui9" },
+      { type: "permission-resolved", id: "ui1", decision: "Allow" },
     ]);
   });
 

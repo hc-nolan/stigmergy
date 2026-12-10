@@ -321,3 +321,39 @@ test("renders an agent's markdown, and refuses a link it should not follow", asy
   await card.getByRole("button", { name: "Allow" }).click();
   await expect(page.getByTestId("session-status")).toHaveText("idle");
 });
+
+test("says so when the agent is stopped on a dialog only the host can answer", async ({
+  page,
+}, testInfo) => {
+  // A desk prompt is the one state where the transcript shows a turn that stops for a reason this
+  // build cannot fix. The fake pi raises an unknown dialog method and answers it on "its screen" a
+  // moment later, so both states are visible (ADR 0031).
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  await form.getByTestId("cwd-input").fill(process.cwd());
+  await form.getByTestId("spawn-button").click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  const composer = page.getByTestId("composer");
+  await composer.fill("show me a desk dialog");
+  await composer.press("Enter");
+
+  const desk = page.getByTestId("row-desk-prompt").last();
+  await expect(desk).toBeVisible();
+  await expect(desk).toContainText("on the host's screen");
+  await expect(desk).toContainText("reported, not answerable");
+  await expect(desk).toContainText("Edit on the host's screen");
+  // No control: it is not this build's to answer.
+  await expect(desk.getByRole("button")).toHaveCount(0);
+
+  // Gone with its turn: the row stops claiming to wait, without pretending to know the verdict.
+  await expect(desk).toContainText("no longer open");
+  await expect(desk).toContainText("not part of this record");
+  await expect(desk).not.toContainText("waiting on a dialogue");
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+});
