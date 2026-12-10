@@ -43,6 +43,7 @@ import {
 } from "@stigmergy-dev/protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { adoptSessions, startDriver } from "./adopt.ts";
+import { openCards, trackCard } from "./cards.ts";
 import type { Database } from "./db.ts";
 import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
@@ -547,6 +548,19 @@ class Hub implements HubServer {
       );
       return;
     }
+    // An answer is for a card this session raised and has not settled. Nothing else can be: the
+    // agent holds no pending request with that id, so the words would travel down the relay and be
+    // dropped without a trace (ADR 0030).
+    if (
+      (command.type === "permission" || command.type === "answer") &&
+      !this.#answersCard(sessionId, command)
+    ) {
+      this.#send(
+        connection,
+        errorFrame(id, "not-found", `no card ${JSON.stringify(command.id)} is waiting on you`),
+      );
+      return;
+    }
     // The queue is the hub's own state (ADR 0029): a prompt typed while a turn is in flight waits
     // here rather than in the agent, and the three queue commands never reach the harness at all.
     if (await this.#queued(connection, id, session, harness, command)) return;
@@ -748,7 +762,7 @@ class Hub implements HubServer {
     const newest = events.at(-1);
     if (newest !== undefined) touchSession(this.#db, sessionId, newest.ts);
     // A card with no answer keeps a session out of the idle sweep, and is what a desk will sort on.
-    for (const event of events) trackCard(this.#pendingCards, sessionId, event);
+    this.#trackCards(sessionId, events);
 
     let ended: SessionStatus | undefined;
     for (const event of events) if (event.type === "status") ended = event.status;
@@ -1049,6 +1063,37 @@ class Hub implements HubServer {
     }
   }
 
+  // The cards ------------------------------------------------------------------------------------
+
+  /**
+   * The cards a session has raised and not settled, as the set this hub keeps current. The first
+   * question about a session reads them back from the log, because a restart empties memory while
+   * the agent is still blocked on a card it raised before it (ADR 0030). Every event afterwards keeps
+   * the same set current, so it is read once per session per process.
+   */
+  #cards(sessionId: SessionId): Set<string> {
+    const held = this.#pendingCards.get(sessionId);
+    if (held !== undefined) return held;
+    const cards = openCards(this.#db, sessionId);
+    this.#pendingCards.set(sessionId, cards);
+    return cards;
+  }
+
+  /** Keep the set current from a committed batch: a card raised is added, one settled is dropped. */
+  #trackCards(sessionId: SessionId, events: readonly StoredEvent[]): void {
+    const cards = this.#cards(sessionId);
+    for (const event of events) trackCard(cards, event);
+  }
+
+  /**
+   * Whether a command answers a card this session is waiting on. Anything that is not an answer is
+   * not this question's business.
+   */
+  #answersCard(sessionId: SessionId, command: ClientCommand): boolean {
+    if (command.type !== "permission" && command.type !== "answer") return true;
+    return this.#cards(sessionId).has(command.id);
+  }
+
   // The idle sweep --------------------------------------------------------------------------------
 
   /**
@@ -1064,7 +1109,7 @@ class Hub implements HubServer {
       const candidate: IdleCandidate = {
         session,
         followers: this.#followers.get(session.id)?.size ?? 0,
-        pendingCards: this.#pendingCards.get(session.id)?.size ?? 0,
+        pendingCards: this.#cards(session.id).size,
         queued: listQueue(this.#db, session.id).length,
         busy: session.status === "running",
       };
@@ -1097,36 +1142,6 @@ class Hub implements HubServer {
       if (error) connection.socket.terminate();
     });
   }
-}
-
-/**
- * The cards a session is waiting on: added when one is raised, dropped when it is answered or
- * closed. A set per session rather than a count, because a replayed event must not count twice.
- */
-function trackCard(
-  pending: Map<SessionId, Set<string>>,
-  sessionId: SessionId,
-  event: StoredEvent,
-): void {
-  const id = "id" in event && typeof event.id === "string" ? event.id : undefined;
-  if (id === undefined) return;
-  const cards = pending.get(sessionId) ?? new Set<string>();
-  switch (event.type) {
-    case "permission":
-    case "question":
-    case "desk-prompt":
-      cards.add(id);
-      break;
-    case "permission-resolved":
-    case "question-closed":
-    case "desk-prompt-closed":
-      cards.delete(id);
-      break;
-    default:
-      return;
-  }
-  if (cards.size === 0) pending.delete(sessionId);
-  else pending.set(sessionId, cards);
 }
 
 /**

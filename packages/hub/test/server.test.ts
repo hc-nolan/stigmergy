@@ -73,6 +73,12 @@ interface OpenOptions {
   web?: boolean;
   /** Minutes of quiet before an idle agent is stopped. Absent: the server's default, which is off. */
   idleCloseMinutes?: number;
+  /**
+   * Events the log already holds when the server starts, as a restart would find them. Only
+   * meaningful with `spawn: false`: a driver truncates to its checkpoint and derives its own events,
+   * so a seeded transcript would be re-derived rather than read (ADR 0027).
+   */
+  seeded?: SessionEvent[];
 }
 
 /** A hub with one session on the fake host, listening on a free loopback port. */
@@ -91,6 +97,12 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
   });
   if (options.spawn !== false) {
     await client.call("relay.spawn", { sessionId: session.id, argv: piArgv(), cwd: iso.home });
+  }
+  if (options.seeded !== undefined) {
+    log.commit(
+      session.id,
+      options.seeded.map((event, index) => ({ event, ts: 1_000 + index })),
+    );
   }
   const webRoot = options.web === true ? writeWebBuild(iso.dir) : undefined;
   const hub = await createHubServer({
@@ -664,8 +676,8 @@ describe("the idle sweep", () => {
     const opened = await open({ idleCloseMinutes: MINUTES });
     const wire = await following(opened.hub, opened.session.id);
     await prompt(wire, opened.session.id, 2);
-    // The card has to be up before it can be answered: an answer that arrives first is written to
-    // the agent with no dialog to settle, and the session waits for a card nobody will see.
+    // The card has to be up before it can be answered: the hub refuses an id it has not raised
+    // (ADR 0030), so a test that answers early would fail rather than settle anything.
     await untilEvent(wire, (event) => event.type === "permission");
     wire.send({
       type: "command",
@@ -702,6 +714,92 @@ describe("the idle sweep", () => {
         .length,
     ).toBeGreaterThan(0);
   }, 30_000);
+});
+
+describe("answering a card", () => {
+  // An answer is a frame written down the relay with no reply of its own: if the id is not a card
+  // this session is waiting on, the agent has nothing to settle and the words vanish without a
+  // trace. So the hub refuses what it cannot place (ADR 0030).
+  const CARD: SessionEvent = {
+    type: "permission",
+    id: "ui-seeded",
+    kind: "confirm",
+    title: "Run a command",
+  };
+
+  it("refuses an answer for a card nobody raised", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    // The turn is in flight, so an answer written now would reach the agent for real.
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "running");
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui-invented", value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 3));
+    const refused = wire.of("error").find((frame) => frame.id === 3);
+    expect(refused?.error.code).toBe("not-found");
+    expect(refused?.error.message).toContain("ui-invented");
+    // Nothing reached the agent: the frame would have been dropped there, silently.
+    expect(JSON.stringify(inputFrames(opened))).not.toContain("ui-invented");
+  }, 20_000);
+
+  it("recognises a card the log already held when the hub started", async () => {
+    // A restart empties the hub's memory while the agent is still blocked on the card it raised
+    // before it, so the set of open cards is read back from the log (ADR 0030). `spawn: false` is
+    // what a restart looks like here: no driver, so nothing truncates the log to a checkpoint.
+    const opened = await open({ spawn: false, seeded: [CARD] });
+    const wire = await following(opened.hub, opened.session.id);
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: CARD.id, value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => (frame.type === "ok" || frame.type === "error") && frame.id === 2),
+    );
+    // The card is known, so the refusal is not `not-found`: the hub tried to write it down a relay
+    // that this session does not have. That is the difference the log read makes.
+    expect(wire.of("error").find((frame) => frame.id === 2)?.error.code).not.toBe("not-found");
+
+    // And one it never raised is still refused, read back or not.
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "answer", id: "q-invented", answers: [] },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 3));
+    expect(wire.of("error").find((frame) => frame.id === 3)?.error.code).toBe("not-found");
+  });
+
+  it("forgets a card once it is settled", async () => {
+    const opened = await open({ spawn: false, seeded: [CARD] });
+    const wire = await following(opened.hub, opened.session.id);
+    const settled: SessionEvent = {
+      type: "permission-resolved",
+      id: CARD.id,
+      decision: "Allow",
+    };
+    opened.db
+      .prepare("insert into event (session_id, seq, ts, kind, payload) values (?, ?, ?, ?, ?)")
+      .run(opened.session.id, 99, 1, settled.type, JSON.stringify(settled));
+
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: CARD.id, value: "Allow" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 4));
+    expect(wire.of("error").find((frame) => frame.id === 4)?.error.code).toBe("not-found");
+  });
 });
 
 describe("the queue's failure paths", () => {
