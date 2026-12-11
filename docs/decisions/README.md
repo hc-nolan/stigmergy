@@ -36,7 +36,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0029](0029-the-queue-and-the-idle-clock.md)        | The queue, unread and idle-close are the hub's live state             |
 | [0030](0030-an-answer-is-for-a-card.md)             | An answer is for a card the hub raised, or it is refused              |
 | [0031](0031-a-desk-prompt-ends-with-its-turn.md)    | A desk prompt is closed by the turn that raised it                    |
-| [0032](0032-the-claude-companion-owns-the-query.md) | The claude companion owns the SDK query (proposed)                    |
+| [0032](0032-the-claude-companion-owns-the-query.md) | The claude companion owns the SDK query                               |
 
 New records copy this shape:
 

@@ -1,6 +1,6 @@
 # 0032. The claude harness's companion owns the query
 
-Status: proposed · 2026-12-10 · M2, slice 2
+Status: accepted · 2026-12-10 · M2, slice 2
 
 ## Context
 
@@ -121,7 +121,25 @@ the hub does not choose. So for M2 the companion reports the missing SDK itself:
 load it emits `host_error` naming the package and exits, and the hub turns that into the first and only
 line of the session — a session that fails in one visible sentence rather than a turn that dies in the
 middle. A pre-spawn refusal needs the probe, and the probe belongs with the recipe that installs the SDK
-(§ Put to you, 1).
+(§ The choices, and what settled them, 1).
+
+**A question is answerable here, and its card is the protocol's own.** `AskUserQuestion` reaches
+`canUseTool` like any other tool: its input is `{questions: [{question, header, options: [{label,
+description, preview?}], multiSelect}], answers?}` — the protocol's `QuestionData` field for field,
+including the option `preview` that ADR 0031 deferred to this harness. The answer goes back as
+`{behavior: "allow", updatedInput: {questions, answers}}`, `answers` keyed by question text and a
+multi-select answer comma-separated; free text is a legitimate answer to a question, which is what the
+protocol's `text` is for. `annotations` (notes on a preview selection) have no card in this build and
+are not sent, because a client cannot type into a field it does not have. So `questions` is declared
+for claude, and the card is designed against two implementations at last — not invented twice.
+
+**A host-rendered dialog is not a desk prompt, and this build declares none.** The SDK has a
+counterpart with the opposite polarity: `request_user_dialog` asks _this process_ to render a blocking
+dialog, and the CLI fails closed on absence — a `dialogKind` not in `supportedDialogKinds` is never
+emitted, and the flow behind it degrades to its no-dialog behaviour (a refusal's fallback prompt
+becomes the classic refusal error and the turn ends). So there is nothing to report as unanswerable:
+M2 declares no kinds, every such flow takes its own default, and a rendered dialog becomes a card the
+client answers when a later slice declares one. The same holds for MCP elicitation.
 
 ## What it locks in
 
@@ -134,8 +152,9 @@ middle. A pre-spawn refusal needs the probe, and the probe belongs with the reci
   process. Anything durable is the hub's, and anything the hub must know is a frame.
 - The one file the companion reads outside its own process is the CLI's transcript, only when a skill
   was invoked, only inside the deadline, and a miss is silence.
-- Claude declares the capabilities its frames prove. Nothing is declared because another harness has
-  it, and the card shapes are the protocol's existing `permission` and `question` events.
+- Claude declares nothing because another harness has it. Every capability in its list names what
+  carries it — a `Query` method, a message field, or a documented callback — and the card shapes stay
+  the protocol's existing `permission` and `question` events.
 
 Rejected: **keeping the query on the hub** (v0.1's original arrangement, and the reason a console
 restart ended a turn); **a companion protocol of its own** (a second vocabulary for the same
@@ -144,49 +163,48 @@ new host operation for companions** (G5: `companion` on the spec plus `companion
 enough); **translating an unknown SDK record into an approximate event** (a transcript that guesses is
 worth less than one that says "the harness reported something this build cannot show").
 
-## Put to you
+## The choices, and what settled them
 
-These are the choices this record does not settle. Each is stated with the recommendation the
-implementation would follow.
+**1. The SDK is a host tool.** It is installed by a recipe and resolved at runtime, and the recipe's
+probe is what turns "no SDK here" into a refusal at spawn. The bundle stays small and its hash keeps
+meaning exactly the code the hub installed. Rejected: bundling the SDK (large, and its own dynamic
+imports are not guaranteed to survive bundling) and installing it beside each companion version (a
+second package manager on the host, and a hash that no longer describes what runs).
 
-**1. Where the SDK comes from.** The companion cannot be one file with no dependency but the SDK it
-exists to drive.
+**2. The mode is an event, and the hub holds the in-flight guard.** The translator emits
+`{type: "mode", mode}` from the frames that carry one (`system/init`, `system/status`); the hub sets
+`SessionInfo.mode` from it unless a mode request is in flight, and clears that request when the
+requested value arrives or a bounded timeout passes. It is v0.1's guard moved to the hub, because the
+translator is pure and cannot hold it. Rejected: deduplicating in the companion (what the CLI really
+started in disappears) and trusting the client (a second client never learns).
 
-- _Recommended:_ the SDK is a **host tool**, installed by a recipe and resolved at runtime. Small
-  bundle, the hash still means exactly the code the hub installed, and the recipe architecture (M3)
-  already exists to install a thing on a host — including the probe that turns "no SDK here" into a
-  refusal at spawn instead of a `host_error` on the first one.
-- Bundled into the companion: hermetic and the hash covers everything, but the SDK is large, its own
-  dynamic imports are not guaranteed to survive bundling, and a rebundle is a new hash for every SDK
-  bump.
-- External from the companion's install directory: still needs an `npm install` per companion version
-  on the host, and then the hash describes less than what runs.
+**3. Questions are bridged, with no spike needed.** The answer channel is documented and typed: route
+`AskUserQuestion` to the card and return `updatedInput` carrying `answers`. What remains is a fake test
+that proves our translation, which is the ordinary price of a frame path — not an experiment on the
+operator's session.
 
-**2. Reconciling the mode's two writers.** `SessionEvent` has no mode event, so today a CLI-side mode
-change reaches nothing and the chip can show a mode the session has left.
+**4. The capability list follows the evidence, and the evidence is three kinds of it:** what v0.1
+actually drove against claude, what the SDK's own typings say on this machine
+(`@anthropic-ai/claude-agent-sdk` 0.3.325, CLI 2.1.345), and the published SDK docs.
 
-- _Recommended:_ a `{type: "mode", mode}` event, emitted from the frames that carry one; the hub sets
-  `SessionInfo.mode` from it unless a mode request is in flight, cleared when the requested value
-  arrives or a bounded timeout passes (v0.1's guard, moved to the hub because the translator is pure
-  and cannot hold it).
-- Companion-side only: the companion emits a mode frame only for values the CLI changed by itself.
-  Cheaper, but the CLI's report of what it actually started in disappears, and a policy change is
-  invisible.
-- Client-side: the chip ignores the hub until its own tap is confirmed. Honest locally and wrong
-  everywhere else — a second client never learns.
+| Capability        | Evidence                                                                                                                                                 | Declared           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `permissions`     | `canUseTool`; v0.1's permission cards                                                                                                                    | yes                |
+| `permissionModes` | `Query.setPermissionMode`; the mode on `system/init` and `system/status`; v0.1's chip                                                                    | yes                |
+| `models`          | `supportedModels()` + `setModel()`; v0.1's picker                                                                                                        | yes                |
+| `abort`           | `Query.interrupt()`; an interrupt leaves queued messages to be processed                                                                                 | yes                |
+| `resume`, `fork`  | `Options.resume` / `forkSession`; v0.1's `--resume [--fork]`                                                                                             | yes                |
+| `slashCommands`   | `supportedCommands()`, plus the mid-session command push; v0.1's menu                                                                                    | yes                |
+| `usageLimits`     | `usage_EXPERIMENTAL…` and the stream's `rate_limit_event`; v0.1's meter                                                                                  | yes                |
+| `images`          | base64 image content blocks; v0.1's `toContent`                                                                                                          | yes                |
+| `followUp`        | streaming input queues a message sent mid-turn for the next turn (`still_queued` lists them)                                                             | yes                |
+| `steer`           | `interrupt` then the prompt: the queued message is processed after the interrupt — a new turn, not a fold into the running one                           | yes                |
+| `questions`       | `AskUserQuestion` via `canUseTool`, answered as `updatedInput {questions, answers}`                                                                      | yes                |
+| `subagents`       | child records carry `parent_tool_use_id`; `agentProgressSummaries` and `forwardSubagentText`                                                             | yes                |
+| `thinkingLevels`  | effort levels exist per model (`supportsEffort`, available levels, `setSettings({effortLevel})`, `setMaxThinkingTokens`) and no v0.1 path was ever built | no — its own slice |
+| a desk prompt     | headless claude has no host-screen dialog; `request_user_dialog` is host-rendered and host-answerable                                                    | not applicable     |
 
-**3. Whether the question card arrives here.** ADR 0031 deferred it to this harness on purpose.
-claude's `AskUserQuestion` goes through `canUseTool`, so the card can be raised — but how an answer
-gets back to the CLI (an `updatedInput` carrying the answers, or a denial carrying the refusal) is
-unverified, and getting it wrong tells the model something the operator did not say.
-
-- _Recommended:_ a bounded spike first — one fake, one real session — and bridge it if the answer
-  channel holds. `questions` stays undeclared until then, which is the honest state rather than a card
-  that cannot be answered.
-- Or: leave `questions` undriven here too and build the card with the first harness whose channel is
-  proven, exactly as ADR 0031 argued.
-
-**4. Which capabilities claude declares.** `steer`, `followUp`, `images` and `subagents` are each
-plausible for streaming input and none is proven by a frame yet. The recommendation is to declare
-only what a frame shows — permissions, permissionModes, models, abort, resume, fork, slashCommands,
-usageLimits, and the rest once there is a frame to point at.
+The two clauses that keep this list honest: `steer` is declared as _interrupt, then send_ — a new turn —
+and never described as a message folded into the running one, which is what pi does and what the client's
+copy says by default; and `thinkingLevels` waits, because a control whose list nothing can produce is
+worse than an absent one.
