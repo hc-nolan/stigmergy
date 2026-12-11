@@ -418,6 +418,34 @@ describe("a permission", () => {
     });
   });
 
+  it("turns the card's index-keyed answer into the question text the CLI expects", async () => {
+    const input = {
+      questions: [
+        {
+          question: "Which database?",
+          header: "Database",
+          options: [{ label: "Postgres" }, { label: "SQLite" }],
+        },
+      ],
+    };
+    const driver = await drive();
+    const held = driver.query.permission("AskUserQuestion", input);
+    await driver.until(() => driver.frames.length === 1);
+
+    // The hub's card answers by index — it carries no question text — so the companion, which holds
+    // the questions, writes the CLI's shape back (ADR 0032).
+    driver.host.onFrame({
+      type: "permission_response",
+      id: String(driver.frames[0]?.id),
+      decision: "allow",
+      updatedInput: { answers: { q0: "o1" } },
+    });
+    await expect(held).resolves.toEqual({
+      behavior: "allow",
+      updatedInput: { ...input, answers: { "Which database?": "SQLite" } },
+    });
+  });
+
   it("cancels every open card on an interrupt, and says the turn is over", async () => {
     const driver = await drive();
     driver.host.onFrame({ type: "prompt", content: "run something" });

@@ -16,5 +16,8 @@
     "@stigmergy-dev/testing": "workspace:*",
     "@types/node": "^26.6.11",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@stigmergy-dev/protocol": "workspace:*"
   }
 }

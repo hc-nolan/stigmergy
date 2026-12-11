@@ -1,4 +1,10 @@
-// The claude harness's hub half — the capability list, the spawn that names the companion, the
-// command mapping and the translator from its frames — lands in the next slice (ADR 0032). What this
-// package ships today is the companion itself, in `./host`.
-export {};
+// The claude harness: the hub's half here, the companion in `./host` (ADR 0032).
+export { CLAUDE_CAPABILITIES, claudeHarness } from "./hub/harness.ts";
+export {
+  initialTranslateState,
+  type TranslatedEvent,
+  type TranslateState,
+  type Translation,
+  translate,
+  translateEnd,
+} from "./hub/translate.ts";

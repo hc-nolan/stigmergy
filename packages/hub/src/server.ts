@@ -66,6 +66,7 @@ import {
   listSessions,
   MAX_LIST,
   type SessionRecord,
+  setSessionMode,
   setSessionStatus,
   setUnread,
   touchSession,
@@ -773,7 +774,17 @@ class Hub implements HubServer {
     this.#trackCards(sessionId, events);
 
     let ended: SessionStatus | undefined;
-    for (const event of events) if (event.type === "status") ended = event.status;
+    let mode: string | undefined;
+    for (const event of events) {
+      if (event.type === "status") ended = event.status;
+      if (event.type === "mode") mode = event.mode;
+    }
+    // The mode has two writers, so the row follows whichever frame reported last (ADR 0032). It is
+    // live state: written down and broadcast, not appended a second time.
+    if (mode !== undefined) {
+      setSessionMode(this.#db, sessionId, mode);
+      this.#broadcastSession(sessionId);
+    }
     if (ended === undefined) return;
     // The row is live state the client is sent whole, so a status change is written down and
     // broadcast rather than appended as an event (docs/architecture.md § Data model).

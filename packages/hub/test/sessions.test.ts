@@ -8,6 +8,7 @@ import {
   listSessions,
   openDatabase,
   setRawOffset,
+  setSessionMode,
   setSessionStatus,
 } from "../src/index.ts";
 
@@ -70,6 +71,24 @@ describe("sessions", () => {
     setSessionStatus(db, session.id, "running");
     expect(getSession(db, session.id)?.status).toBe("running");
     expect(db.prepare("select count(*) as count from event").get()).toEqual({ count: 0 });
+    db.close();
+  });
+});
+
+describe("the mode on the row", () => {
+  it("is live state, written and read back, and absent until something reports one", () => {
+    const db = openDatabase(":memory:");
+    const session = createSession(db, { host: "desk", harness: "claude", cwd: "/repo" });
+
+    // Nothing has said what mode this session is in, so it says nothing rather than guessing a
+    // harness's vocabulary (ADR 0032).
+    expect(getSession(db, session.id)?.mode).toBeUndefined();
+
+    setSessionMode(db, session.id, "plan");
+    expect(getSession(db, session.id)?.mode).toBe("plan");
+
+    setSessionMode(db, session.id, "acceptEdits");
+    expect(getSession(db, session.id)?.mode).toBe("acceptEdits");
     db.close();
   });
 });

@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -96,6 +96,12 @@ const MIGRATIONS: readonly (readonly string[])[] = [
      ) strict`,
     // Read in order, every time: the queue is small and its order is the whole point.
     `create index queue_item_order on queue_item (session_id, position)`,
+  ],
+  [
+    // The mode the harness reports the session is in (ADR 0032). Live state on the row, so a client
+    // that attaches mid-session sees the chip the transcript's `mode` events last reported, and a
+    // restart does not lose it.
+    `alter table session add column mode text`,
   ],
 ];
 
