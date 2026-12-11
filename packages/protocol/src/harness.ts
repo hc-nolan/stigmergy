@@ -90,11 +90,25 @@ export interface Unsupported {
 /** What a harness makes of a client command: the frames it becomes, or an honest refusal. */
 export type CommandFrames = CommandFrame[] | Unsupported;
 
+/**
+ * A harness whose agent runs under a companion process (ADR 0032): one file the hub installs on the
+ * host and hostd puts in front of the harness's argv. The hub holds the bytes, so the hub is the
+ * party that hashes them and the hash is one a harness never has to name.
+ */
+export interface HarnessCompanion {
+  /** The name it is installed under, and the stem of the file on the host. */
+  name: string;
+  /** This build's bytes. Read when the hub installs, not when the package is imported. */
+  bundle(): Uint8Array;
+}
+
 /** A harness: what it can do, how it starts, and how its frames become events. */
 export interface Harness {
   name: HarnessName;
   /** Drives which controls a client shows, and nothing else. */
   capabilities: readonly Capability[];
+  /** The process this harness's agent runs under, when it has one. Absent: the agent is the argv. */
+  companion?: HarnessCompanion;
   /** The argv hostd's `inventory` runs to learn this harness's version, e.g. `["pi", "--version"]`. */
   probe: Probe;
   detect(inv: Inventory): { installed: boolean; version?: string };

@@ -6,9 +6,10 @@
 // session nothing has written to yet. Everything it runs is real except the machine — the fake
 // hostd, the fake pi, and the hub's own translator and server.
 
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { piArgv } from "@stigmergy-dev/harness-pi";
+import { claudeHarness } from "@stigmergy-dev/harness-claude";
+import { piArgv, piHarness } from "@stigmergy-dev/harness-pi";
 import {
   adoptSessions,
   createHubServer,
@@ -19,7 +20,13 @@ import {
   openDatabase,
   setSessionStatus,
 } from "@stigmergy-dev/hub";
-import { FakeHost, fakePiEnv, HostdClient, isolate } from "@stigmergy-dev/testing";
+import {
+  FakeHost,
+  fakeClaudeCompanion,
+  fakePiEnv,
+  HostdClient,
+  isolate,
+} from "@stigmergy-dev/testing";
 import { SEED_DIR, SEED_HARNESS, SEED_HOST, SEED_TURNS, seedPrompt } from "../e2e/seed.ts";
 
 const PORT = 4173;
@@ -49,7 +56,16 @@ const host = new FakeHost({
 const hostd = await HostdClient.open(host.connect());
 const db = openDatabase(join(iso.dir, "hub.db"));
 const log = new EventLog(db);
-const registry = new HarnessRegistry();
+
+// The claude harness ships the SDK companion, which needs a build and the Agent SDK on the host; a
+// spec drives the fake companion instead (ADR 0012), installed by the hub's own path so the install,
+// the hash and the spawn are the real ones.
+const claudeBundle = join(iso.dir, "claude-fake.mjs");
+writeFileSync(claudeBundle, fakeClaudeCompanion());
+const registry = new HarnessRegistry([
+  piHarness,
+  { ...claudeHarness, companion: { name: "claude", bundle: () => readFileSync(claudeBundle) } },
+]);
 
 const session = createSession(db, { host: SEED_HOST, harness: SEED_HARNESS, cwd });
 await hostd.call("relay.spawn", {

@@ -454,6 +454,71 @@ describe("what the hub cannot draw", () => {
   });
 });
 
+describe("the operator's own turn", () => {
+  it("is a row the prompt frame makes, not the CLI's echo of it", () => {
+    const { events } = run([
+      chunk(0, record("in", { type: "prompt", content: "what is in this repo?" })),
+      chunk(40, record("out", { type: "turn_start" })),
+    ]);
+
+    // The id comes from the record's offset, so a reindex mints the same one (ADR 0023).
+    expect(lines(events)).toEqual([
+      { type: "message", id: "u0", role: "user", text: "what is in this repo?" },
+      { type: "status", status: "running", since: 1000 },
+    ]);
+  });
+
+  it("keeps the words of a prompt that carries an image beside them", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("in", {
+          type: "prompt",
+          content: [
+            { type: "text", text: "why is this red?" },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+          ],
+        }),
+      ),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "message", id: "u0", role: "user", text: "why is this red?" },
+    ]);
+  });
+
+  it("says a prompt arrived when it was an image and no words", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("in", {
+          type: "prompt",
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+          ],
+        }),
+      ),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "message", id: "u0", role: "user", text: "(an image)" },
+    ]);
+  });
+
+  it("draws nothing from a command, which the agent's own settlement answers", () => {
+    const { events } = run([
+      chunk(0, record("in", { type: "permission_response", id: "p1", decision: "allow" })),
+      chunk(
+        40,
+        record("in", { type: "request", id: "mode", method: "setPermissionMode", params: {} }),
+      ),
+    ]);
+
+    // No row and no notice: a command this build chose not to draw is not a record it cannot show.
+    expect(lines(events)).toEqual([]);
+  });
+});
+
 describe("the end of a log", () => {
   it("ends the session on the relay's exit record, which is the path the driver takes", () => {
     const ended = translate(initialTranslateState(), {
@@ -478,6 +543,31 @@ describe("the end of a log", () => {
       { type: "status", status: "exited" },
       { type: "notice", level: "error", message: "the agent exited with code 2" },
     ]);
+  });
+
+  it("says a turn was cut off when the companion ends in the middle of one", () => {
+    const { events } = run([
+      chunk(0, record("out", { type: "turn_start" })),
+      chunk(40, record("out", { type: "host_exit" })),
+    ]);
+
+    // ADR 0032's row: an agent that ends without a `result` did not finish its turn, and going idle
+    // without saying so would be the transcript quietly forgetting what it was doing.
+    expect(lines(events)).toEqual([
+      { type: "status", status: "running", since: 1000 },
+      { type: "notice", level: "warning", message: "the agent ended without finishing its turn" },
+      { type: "status", status: "idle" },
+    ]);
+  });
+
+  it("says nothing extra when the companion ends between turns", () => {
+    const { events } = run([
+      chunk(0, record("out", { type: "turn_start" })),
+      chunk(40, record("out", { type: "agent_settled" })),
+      chunk(80, record("out", { type: "host_exit" })),
+    ]);
+
+    expect(types(events)).toEqual(["status", "status"]);
   });
 
   it("stores a line on stderr once, as stderr", () => {

@@ -10,11 +10,13 @@
     "./host": "./src/host/main.ts"
   },
   "scripts": {
+    "build": "tsdown",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@stigmergy-dev/testing": "workspace:*",
     "@types/node": "^26.6.11",
+    "tsdown": "^0.23.10",
     "vitest": "5.1.2"
   },
   "dependencies": {

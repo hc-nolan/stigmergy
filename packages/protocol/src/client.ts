@@ -66,9 +66,18 @@ export interface EventPage {
 export interface HarnessInfo {
   name: HarnessName;
   capabilities: readonly Capability[];
-  /** hostd's probe found it, so a spawn asking for it may succeed. */
+  /**
+   * This session can be started here: the host has the CLI hostd probes for, and the hub carries
+   * whatever else the harness needs to run (for one with a companion, its bundle). A client offers a
+   * harness on this and nothing else, so it is the hub's answer to "may I spawn this", not to "is the
+   * CLI on that machine".
+   */
   installed: boolean;
-  /** The version hostd's probe reported. Absent when not installed. */
+  /**
+   * The version hostd's probe reported, when it answered at all. It can be present while `installed`
+   * is false: a host with the CLI and a hub whose companion was never built knows the version and
+   * still cannot run a session.
+   */
   version?: string;
 }
 

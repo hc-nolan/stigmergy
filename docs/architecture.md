@@ -191,6 +191,7 @@ The contract is deliberately thin:
 interface Harness {
   name: "pi" | "claude" | "opencode";
   capabilities: Capability[]; // drives which UI controls show, nothing else
+  companion?: HarnessCompanion; // the bundle the hub installs on the host before a spawn
   detect(inv: Inventory): { installed: boolean; version?: string };
   spawn(req: SpawnRequest, ctx: SpawnContext): RelaySpec; // argv/env/cwd/companion for relay.spawn
   translator(session: SessionInfo): Translator; // raw frame → wire events
@@ -422,8 +423,11 @@ packages/
 ```
 
 **Build.** hostd and each harness's `host/` companion are bundled to single files whose content hash
-is their version (§3). The web is a static build served by the hub. The hub ships as an npm package
-(`@stigmergy-dev/cli`, bin `stigmergy`) plus a tarball. Workspace packages are scoped
+is their version (§3), and the hash is computed by whoever ships them rather than written into a file
+name ([0033](decisions/0033-a-bundle-keeps-its-build-name.md)): `pnpm build:companions` writes
+`packages/harnesses/claude/dist/claude.mjs`, and the hub installs those bytes on the host under
+`companions/claude-<hash>.mjs`. The web is a static build served by the hub. The hub ships as an npm
+package (`@stigmergy-dev/cli`, bin `stigmergy`) plus a tarball. Workspace packages are scoped
 `@stigmergy-dev/*`.
 
 **CI** (GitHub Actions) runs on every pull request and on `main`: typecheck, lint, unit tests, e2e

@@ -6,6 +6,7 @@
 // commands (ADR 0010).
 
 export * from "./adopt.ts";
+export * from "./companion.ts";
 export * from "./db.ts";
 export * from "./driver.ts";
 export * from "./events.ts";

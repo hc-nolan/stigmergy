@@ -209,6 +209,15 @@ function onFrame(draft: Draft, frame: Frame): void {
     return;
   }
   if (record === null || typeof record !== "object") return;
+
+  // The hub's own frames are in the log too, and one of them is the operator's turn. Without this
+  // branch a prompt is an unknown record: it shows as "cannot show" noise and the words the operator
+  // typed never reach the transcript at all.
+  if (frame.dir === "in") {
+    onInput(draft, record, frame.ts, frame.offset);
+    return;
+  }
+
   const ts = frame.ts;
   const type = str(record.type);
 
@@ -307,7 +316,19 @@ function onFrame(draft: Draft, frame: Frame): void {
     }
 
     case "host_exit":
-      // The companion's last frame; the relay's own `exit` record follows and ends the log.
+      // The companion's last frame; the relay's own `exit` record follows and ends the log. A turn
+      // still running here was cut off: the agent ended without finishing it, which is a row a
+      // reader can see rather than a status that quietly turns idle (ADR 0032).
+      if (draft.status === "running") {
+        draft.events.push({
+          ts,
+          event: {
+            type: "notice",
+            level: "warning",
+            message: "the agent ended without finishing its turn",
+          },
+        });
+      }
       setStatus(draft, "idle", ts);
       return;
 
@@ -396,6 +417,35 @@ function onStreamEvent(draft: Draft, event: Json | undefined, ts: number, offset
       draft.events.push({ ts, event: { type: "thinking", messageId, text: delta.thinking } });
     }
   }
+}
+
+/**
+ * Operator input, kept because a reindex has to reproduce it and the CLI's own echo is not enough
+ * (ADR 0023): the companion's input stream is where the words the operator typed actually are.
+ */
+function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
+  // `permission_response` and `request` are commands, not rows. What the agent did with one is its
+  // own settlement frame — drawing a second row from the command would say it twice, and a notice
+  // would be worse: it would report this build cannot show something it simply chose not to.
+  if (str(record.type) !== "prompt") return;
+
+  const content = record.content;
+  const { text } = blocksToText(content);
+  // An image rides inside the prompt as a block with no words in it. A prompt of nothing but images
+  // still happened, so it says so rather than leaving a turn with no question in front of it.
+  const words = text.trim() === "" && hasImage(content) ? "(an image)" : text;
+  if (words.trim() === "") return;
+  draft.events.push({
+    ts,
+    event: { type: "message", id: `u${offset}`, role: "user", text: words },
+  });
+}
+
+/** Whether a prompt's content blocks carry an image, which is how a pasted screenshot arrives. */
+function hasImage(content: unknown): boolean {
+  return (
+    Array.isArray(content) && content.some((block) => (block as Json | undefined)?.type === "image")
+  );
 }
 
 function onAssistant(draft: Draft, record: Json, ts: number, offset: number): void {

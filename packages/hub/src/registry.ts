@@ -4,14 +4,15 @@
 // code path branches on `"pi"` or on any other name, and a session whose harness this build does
 // not carry resolves to `undefined` — reported, never silently dropped.
 
+import { claudeHarness } from "@stigmergy-dev/harness-claude";
 import { piHarness } from "@stigmergy-dev/harness-pi";
 import type { Harness, HarnessName } from "@stigmergy-dev/protocol";
 
-/** The harnesses a hub process carries. Injected in tests; `pi` is what M1 ships. */
+/** The harnesses a hub process carries. Injected in tests; `pi` and `claude` are what M2 ships. */
 export class HarnessRegistry {
   readonly #harnesses = new Map<HarnessName, Harness>();
 
-  constructor(harnesses: readonly Harness[] = [piHarness]) {
+  constructor(harnesses: readonly Harness[] = [piHarness, claudeHarness]) {
     for (const harness of harnesses) {
       if (this.#harnesses.has(harness.name)) {
         throw new Error(`two harnesses are named ${JSON.stringify(harness.name)}`);

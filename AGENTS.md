@@ -87,7 +87,8 @@ pnpm format         # Biome --write, before `pnpm check`
 ## Tests
 
 - **Never drive a real agent in a test.** `@stigmergy-dev/testing` has fake harnesses (`pi`,
-  `claude-host`, and a `claude` that exits 127), an in-process fake hostd, and `isolate()` /
+  `claude-host`, and a `claude` CLI that answers `--version` and refuses everything else), an
+  in-process fake hostd, and `isolate()` /
   `useIsolation()`, which gives a test a private `HOME` and XDG directories plus an environment with
   the fakes first on `PATH`.
 - Anything that starts a process or reads Stigmergy state uses isolation. A test that shares a state

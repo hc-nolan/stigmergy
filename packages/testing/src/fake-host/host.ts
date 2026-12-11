@@ -66,6 +66,8 @@ export class FakeHost {
   readonly versions: number[];
   readonly hostdHash: ContentHash;
   readonly companions: Companions;
+  /** Where `companion.install` stores them, so a test can say what a host is holding. */
+  readonly companionsDir: string;
   readonly #relays = new Map<SessionId, FakeRelay>();
   readonly #connections = new Set<HubConnection>();
   readonly #stopGraceMs: number | undefined;
@@ -85,6 +87,7 @@ export class FakeHost {
     this.versions = options.versions ?? [PROTOCOL_VERSION];
     this.hostdHash = options.hostdHash ?? FAKE_HOSTD_HASH;
     this.companions = new Companions(join(this.stateDir, "companions"));
+    this.companionsDir = join(this.stateDir, "companions");
     this.#stopGraceMs = options.stopGraceMs;
   }
 

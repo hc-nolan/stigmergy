@@ -1,8 +1,8 @@
 <script lang="ts">
 // Every session the hub knows, as the hub describes it. The controls below branch on
 // `capabilities` and never on a harness's name, so a harness this client has never heard of
-// still lists, opens and takes a prompt. The new-session picker filters by what hostd reported as
-// installed, never by name.
+// still lists, opens and takes a prompt. The new-session picker filters by the hub's `installed`
+// — may a session start here — and never by name.
 import type { HarnessInfo, HarnessName, SessionId, SessionInfo } from "@stigmergy-dev/protocol";
 import { hint, showsUnread } from "./sessions.ts";
 

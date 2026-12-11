@@ -5,7 +5,7 @@
 //
 // - A test that spawns the real agent passes on a machine that has one and fails on one
 //   that doesn't. The fakes come first on PATH, and `claude` (the CLI, which isn't faked)
-//   refuses to run.
+//   answers only `--version`, the inventory probe, and refuses to run anything.
 // - Tests that share a state dir interfere: whatever adopts the relays it finds there stops
 //   another test's agent mid-run, and nothing in the logs says who did it.
 //

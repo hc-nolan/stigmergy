@@ -14,6 +14,14 @@ command mapping and the translator from the companion's frames;
 - **`spawn()` returns the companion's argv and never a companion hash.** The hub is the only party
   holding the bytes it installed, so it attaches `companion: {name, hash}` to the spec itself; a
   harness naming a hash it could not check would be a version string with no meaning.
+- **The hub builds the bundle and installs it by hash.** `pnpm build:companions` writes one file
+  (`dist/claude.mjs`, tsdown, ADR 0003 and 0033); the harness hands the hub its bytes, the hub hashes
+  them, `companion.install`s them and names the hash on the spawn. A build that has not run is refused
+  with the command that fixes it, and the harness is not offered to a client until it has — a harness
+  that only works after someone runs a build is not installed.
+- **The operator's own turn is read from the `in` side of the log.** A prompt is a record the hub
+  wrote, and the CLI's echo of it is not the transcript's source (ADR 0023): the words survive a
+  reindex because they were never taken from the agent.
 - **`steer` is `interrupt`, then the prompt** — a new turn, and the client's copy says so. The CLI has
   no way to fold a message into a running turn, so claiming otherwise in the UI would be a lie about
   what happened.
@@ -68,11 +76,14 @@ Rules carried over from v0.1, each with the test that now holds it:
   so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
 - **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
   list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
-- **A question's card is the protocol's own.** `AskUserQuestion` reaches `canUseTool` like any other
-  tool, so its card is a `question` event and its answer travels as `permission_response` with
+
+## What it reuses instead of inventing
+
+- **The protocol's own question card.** `AskUserQuestion` reaches `canUseTool` like any other tool, so
+  its card is a `question` event and its answer travels as `permission_response` with
   `updatedInput`, which merges over the tool's input — `{...input, answers}` is exactly what the CLI
   reads. `annotations` (a note attached to a preview selection) are not sent: this build's card has
   no field to type one into.
-- **Nothing here is selectable yet.** A claude session's argv is the companion's, so the hub must
-  attach the installed bundle (`companion: {name, hash}`) before `relay.spawn`: that install, and the
-  build that produces the bundle, is the next slice.
+- **hostd's companion install.** The bundle goes in with `companion.install` and is named on the
+  spawn spec, which is all hostd grows for it (G5): adoption, reindex, `relay.read`, the exit record
+  and `stop` work untouched, because the relay sees a process and not a harness.
