@@ -36,7 +36,7 @@ describe("reading a prompt's invocation", () => {
 
 describe("the transcript's own naming", () => {
   it("slugs a working directory the way the CLI does", () => {
-    expect(claudeProjectDir("/home/someone/my-project")).toBe("-home-someone-my-project");
+    expect(claudeProjectDir("/home/user/my-project")).toBe("-home-user-my-project");
   });
 
   it("finds the expansion under the parent record, and only there", () => {
@@ -72,7 +72,7 @@ describe("the transcript's own naming", () => {
 describe("looking an expansion up under a deadline", () => {
   it("reads the session's file, in the directory the CLI names for that cwd", async () => {
     const root = mkdtempSync(join(tmpdir(), "claude-projects-"));
-    const cwd = "/home/someone/my-project";
+    const cwd = "/home/user/my-project";
     mkdirSync(join(root, claudeProjectDir(cwd)), { recursive: true });
     writeFileSync(
       join(root, claudeProjectDir(cwd), "session.jsonl"),
