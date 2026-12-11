@@ -124,16 +124,28 @@ export class ClaudeHost {
   #inputClosed = false;
   #closed = false;
   #busy = false;
+  /**
+   * Prompts this process has sent and the CLI has not reported a `result` for. One prompt is one
+   * turn, and a message sent while a turn runs is queued by the CLI for the next one, so a single
+   * boolean would report the session idle between them — which is exactly what the relay's reap and
+   * the hub's idle sweep must not see while an agent is working (ADR 0032).
+   */
+  #outstanding = 0;
   readonly #pending = new Map<string, PendingPermission>();
   /** Skill names from `init`: only these slash commands have an expansion to wait for. */
   #skills = new Set<string>();
   /** Output held behind a pending skill lookup, so the skill lands before the reply it belongs to. */
   #outQueue: (Json | Promise<Json | undefined>)[] = [];
   #draining: Promise<void> | undefined;
+  readonly #settled$: Promise<void>;
+  #finish = (): void => {};
 
   constructor(options: HostOptions) {
     this.#options = options;
     this.#mode = options.mode ?? "default";
+    this.#settled$ = new Promise((done) => {
+      this.#finish = done;
+    });
   }
 
   /** Start the query and pump its records out. Resolves once the query exists. */
@@ -174,7 +186,12 @@ export class ClaudeHost {
     }
     if (type === "permission_response") {
       const id = typeof frame.id === "string" ? frame.id : "";
-      this.#settlePermission(id, typeof frame.decision === "string" ? frame.decision : "deny");
+      const updated = frame.updatedInput;
+      this.#settlePermission(
+        id,
+        typeof frame.decision === "string" ? frame.decision : "deny",
+        isRecord(updated) ? updated : undefined,
+      );
       return;
     }
     if (type === "request") void this.#onRequest(frame);
@@ -242,6 +259,11 @@ export class ClaudeHost {
     }
   }
 
+  /** Resolves once the query is over and everything it wrote has been handed to the transport. */
+  settled(): Promise<void> {
+    return this.#settled$;
+  }
+
   /** The turn in flight, as this process knows it: the relay reaps on these two frames. */
   #setBusy(busy: boolean): void {
     if (this.#busy === busy) return;
@@ -251,6 +273,7 @@ export class ClaudeHost {
 
   #prompt(content: unknown): void {
     if (this.#closed) return;
+    this.#outstanding += 1;
     // Straight through: in streaming-input mode the CLI emits `system/init` only *after* it has a
     // user record, so waiting for the id it carries stalled every first turn for the whole timeout.
     // An empty `session_id` is accepted, and the id from `init` is what the records after it carry.
@@ -295,7 +318,10 @@ export class ClaudeHost {
   /** The records the adapter used to read from the iterator in-process. */
   async #consume(): Promise<void> {
     const query = this.#query;
-    if (query === undefined) return;
+    if (query === undefined) {
+      this.#finish();
+      return;
+    }
     try {
       for await (const message of query as unknown as AsyncIterable<Json>) {
         this.#onMessage(message);
@@ -313,9 +339,11 @@ export class ClaudeHost {
       this.#closed = true;
       for (const id of [...this.#pending.keys()]) this.#settlePermission(id, "cancelled");
       this.#endInput();
+      this.#outstanding = 0;
       this.#setBusy(false);
       this.#emit({ type: "host_exit" });
       await this.#draining;
+      this.#finish();
       this.#options.onDone?.();
     }
   }
@@ -343,7 +371,12 @@ export class ClaudeHost {
     // Forwarded as-is: the translator speaks the SDK's vocabulary, so a replayed record and a live
     // one are the same bytes.
     this.#emit(message);
-    if (message.type === "result") this.#setBusy(false);
+    if (message.type === "result") {
+      // One `result` is one turn ending. A follow-up queued behind it is a turn of its own, so the
+      // session stays busy rather than blinking idle between two records the CLI sent back to back.
+      this.#outstanding = Math.max(0, this.#outstanding - 1);
+      this.#setBusy(this.#outstanding > 0);
+    }
   }
 
   async #onRequest(frame: Json): Promise<void> {
@@ -370,6 +403,7 @@ export class ClaudeHost {
       case "interrupt":
         await query.interrupt?.();
         for (const id of [...this.#pending.keys()]) this.#settlePermission(id, "cancelled");
+        this.#outstanding = 0;
         this.#setBusy(false);
         return null;
       case "setModel": {
@@ -388,7 +422,6 @@ export class ClaudeHost {
           throw new Error("this Claude session cannot change permission mode");
         }
         await query.setPermissionMode(mode);
-        this.#mode = mode;
         return null;
       }
       case "models":
@@ -430,33 +463,39 @@ export class ClaudeHost {
     });
 
     // The CLI aborted the request on its own (an interrupt, a turn that ended): answer it, or the
-    // closure is held for the life of the session.
+    // closure is held for the life of the session. Checked as well as subscribed, because a signal
+    // that was already aborted when the callback was called never fires and would leave the card and
+    // the closure both open for ever.
     const signal = options.signal as AbortSignal | undefined;
-    signal?.addEventListener(
-      "abort",
-      () => {
-        const entry = this.#pending.get(id);
-        if (entry === undefined) return;
-        this.#pending.delete(id);
-        this.#emit({ type: "permission_settled", id, decision: "aborted" });
-        entry.resolve({ behavior: "deny", message: "request aborted" });
-      },
-      { once: true },
-    );
+    const aborted = (): void => {
+      const entry = this.#pending.get(id);
+      if (entry === undefined) return;
+      this.#pending.delete(id);
+      this.#emit({ type: "permission_settled", id, decision: "aborted" });
+      entry.resolve({ behavior: "deny", message: "request aborted" });
+    };
+    if (signal?.aborted === true) aborted();
+    else signal?.addEventListener("abort", aborted, { once: true });
     return pending;
   }
 
-  #settlePermission(id: string, decision: string): void {
+  /**
+   * `updated` is the card's answer in the SDK's own shape: the input the tool runs with, merged over
+   * what it asked. It is how an `AskUserQuestion` is answered — `{...input, answers}` — and there is
+   * deliberately no second vocabulary for it.
+   */
+  #settlePermission(id: string, decision: string, updated?: Json): void {
     const pending = this.#pending.get(id);
     if (pending === undefined) return;
     this.#pending.delete(id);
+    const input = updated === undefined ? pending.input : { ...pending.input, ...updated };
     let result: Json;
     if (decision === DECISION_ALLOW) {
-      result = { behavior: "allow", updatedInput: pending.input };
+      result = { behavior: "allow", updatedInput: input };
     } else if (decision === DECISION_ALLOW_ALWAYS) {
       result = {
         behavior: "allow",
-        updatedInput: pending.input,
+        updatedInput: input,
         ...(pending.suggestions === undefined ? {} : { updatedPermissions: pending.suggestions }),
       };
     } else {
@@ -466,4 +505,9 @@ export class ClaudeHost {
     this.#emit({ type: "permission_settled", id, decision });
     pending.resolve(result);
   }
+}
+
+/** A JSON object, which is what an `updatedInput` has to be to merge into a tool's input. */
+function isRecord(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

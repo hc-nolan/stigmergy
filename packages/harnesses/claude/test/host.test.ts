@@ -260,25 +260,19 @@ describe("a turn", () => {
     ]);
   });
 
-  it("says a turn began once per turn, however many prompts queue behind it", async () => {
+  it("stays busy across a follow-up queued behind a running turn", async () => {
     const driver = await drive();
     driver.host.onFrame({ type: "prompt", content: "one" });
-    driver.query.emit({ type: "result", subtype: "success" });
-    await driver.until(() => driver.types().includes("agent_settled"));
+    // The CLI queues a message sent mid-turn for the next turn: two prompts, two results.
     driver.host.onFrame({ type: "prompt", content: "two" });
     driver.query.emit({ type: "result", subtype: "success" });
-    await driver.until(() => driver.types().filter((type) => type === "result").length === 2);
+    await driver.until(() => driver.types().includes("result"));
+    // Between the two turns the session is still working, so nothing may say idle here.
+    expect(driver.types()).toEqual(["turn_start", "result"]);
 
-    // Busy is a state, not an event log: the CLI reports one turn at a time, and a second
-    // turn_start while the first is open would double-count the turn in every reader.
-    expect(driver.types()).toEqual([
-      "turn_start",
-      "result",
-      "agent_settled",
-      "turn_start",
-      "result",
-      "agent_settled",
-    ]);
+    driver.query.emit({ type: "result", subtype: "success" });
+    await driver.until(() => driver.types().includes("agent_settled"));
+    expect(driver.types()).toEqual(["turn_start", "result", "result", "agent_settled"]);
   });
 
   it("says the agent ended, and stops answering afterwards", async () => {
@@ -299,6 +293,14 @@ describe("a turn", () => {
 
     const error = driver.frames.find((frame) => frame.type === "host_error");
     expect(error).toMatchObject({ type: "host_error", message: "auth failed" });
+    expect(driver.types().at(-1)).toBe("host_exit");
+  });
+
+  it("lets a caller wait for the last frame before the process exits", async () => {
+    const driver = await drive();
+    driver.query.end();
+    await driver.host.settled();
+    // `settled()` is what a stop path waits on before exiting, so nothing written here can be lost.
     expect(driver.types().at(-1)).toBe("host_exit");
   });
 
@@ -379,6 +381,41 @@ describe("a permission", () => {
     await driver.until(() => driver.types().includes("permission_settled"));
     await expect(held).resolves.toEqual({ behavior: "deny", message: "request aborted" });
     expect(driver.frames.at(-1)).toMatchObject({ type: "permission_settled", decision: "aborted" });
+  });
+
+  it("settles at once when the CLI's signal was aborted before it asked", async () => {
+    const driver = await drive();
+    const controller = new AbortController();
+    controller.abort();
+    const held = driver.query.permission("Bash", { command: "ls" }, { signal: controller.signal });
+    await driver.until(() => driver.types().includes("permission_settled"));
+
+    // An already-aborted signal never fires, so a listener alone would leave the card and the
+    // closure open for the life of the session.
+    await expect(held).resolves.toEqual({ behavior: "deny", message: "request aborted" });
+    expect(driver.frames.at(-1)).toMatchObject({ type: "permission_settled", decision: "aborted" });
+  });
+
+  it("runs the tool with the answer the card carried, which is how a question is answered", async () => {
+    const driver = await drive();
+    const input = {
+      questions: [{ question: "Which?", header: "Pick", options: [{ label: "one" }] }],
+    };
+    const held = driver.query.permission("AskUserQuestion", input);
+    await driver.until(() => driver.frames.length === 1);
+
+    const answers = { "Which?": "one" };
+    driver.host.onFrame({
+      type: "permission_response",
+      id: String(driver.frames[0]?.id),
+      decision: "allow",
+      updatedInput: { answers },
+    });
+    // The SDK's own shape: the tool's input, with the answers merged in. Not a second vocabulary.
+    await expect(held).resolves.toEqual({
+      behavior: "allow",
+      updatedInput: { ...input, answers },
+    });
   });
 
   it("cancels every open card on an interrupt, and says the turn is over", async () => {

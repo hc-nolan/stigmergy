@@ -28,23 +28,29 @@ export function parseHostArgs(argv: readonly string[]): HostArgs {
   // A flag with no value, or an empty one, is a flag the hub meant to send and did not: an absent
   // field is the CLI's own default, and an empty string is a value it would reject.
   const set = (key: "mode" | "model" | "mcpConfig" | "resume", raw: string | undefined): void => {
-    if (raw !== undefined && raw.length > 0) parsed[key] = raw;
+    const text = emptyTo(raw);
+    if (text !== undefined) parsed[key] = text;
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
-    if (arg === "--cwd") parsed.cwd = argv[++index] ?? process.cwd();
+    if (arg === "--cwd") parsed.cwd = emptyTo(argv[++index]) ?? process.cwd();
     else if (arg === "--mode") set("mode", argv[++index]);
     else if (arg === "--model") set("model", argv[++index]);
     else if (arg === "--mcp-config") set("mcpConfig", argv[++index]);
     else if (arg === "--resume") set("resume", argv[++index]);
     else if (arg === "--fork") parsed.fork = true;
     else if (arg === "--append-system-prompt") {
-      const text = argv[++index];
+      const text = emptyTo(argv[++index]);
       if (text !== undefined) append.push(text);
     }
   }
   if (append.length > 0) parsed.appendSystemPrompt = append;
   return parsed;
+}
+
+/** A flag's value, or nothing: an empty string is a flag the hub meant to send and did not. */
+function emptyTo(raw: string | undefined): string | undefined {
+  return raw === undefined || raw.length === 0 ? undefined : raw;
 }
 
 /** The SDK's own package name, so a host that lacks it is told exactly what to install. */
@@ -59,6 +65,18 @@ async function loadQuery(): Promise<QueryFactory> {
     query: (options: { prompt: unknown; options: Json }) => QueryHandle;
   };
   return (options, prompt) => sdk.query({ prompt, options }) as unknown as QueryHandle;
+}
+
+/**
+ * Exit once everything written so far has left the process. The relay gives this companion a pipe,
+ * and a pipe's write is asynchronous: `process.exit` would abandon the frames this whole design leans
+ * on — the `host_error` that says the SDK is missing, the `host_exit` that ends the transcript — so
+ * the exit waits for the writes to drain, exactly as the fake companion and hostd itself do.
+ */
+function exitAfterFlush(code: number): void {
+  process.stdout.write("", () => {
+    process.stderr.write("", () => process.exit(code));
+  });
 }
 
 async function main(): Promise<void> {
@@ -79,7 +97,8 @@ async function main(): Promise<void> {
         error instanceof Error ? error.message : String(error)
       }`,
     );
-    process.exit(1);
+    exitAfterFlush(1);
+    return;
   }
 
   const host = new ClaudeHost({
@@ -88,8 +107,9 @@ async function main(): Promise<void> {
     out: write,
     query,
     // The relay's child must die with its agent: an ended query has no work left, and a companion
-    // that outlived it would keep a dead session adoptable for ever.
-    onDone: () => process.exit(0),
+    // that outlived it would keep a dead session adoptable for ever. Called after the last frames
+    // have been handed over, so this is the one exit that needs no further waiting.
+    onDone: () => exitAfterFlush(0),
   });
 
   process.stdin.setEncoding("utf8");
@@ -109,21 +129,23 @@ async function main(): Promise<void> {
       }
     }
   });
-  process.stdin.on("end", () => {
-    // The relay closes stdin only when it is stopping us.
-    void host.shutdown().then(() => process.exit(0));
-  });
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      void host.shutdown().then(() => process.exit(0));
+  // The relay closes stdin, or signals, only when it is stopping us. Both wait for the query to
+  // finish and for its last frames to reach the pipe: a stop that raced them would drop the
+  // `agent_settled` and `host_exit` that tell every reader why the session ended.
+  const stop = (): void => {
+    void host.shutdown().then(async () => {
+      await host.settled();
+      exitAfterFlush(0);
     });
-  }
+  };
+  process.stdin.on("end", stop);
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, stop);
 
   try {
     await host.start();
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    exitAfterFlush(1);
   }
 }
 

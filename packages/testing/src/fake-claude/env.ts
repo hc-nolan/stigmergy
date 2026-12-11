@@ -35,5 +35,9 @@ export const CLAUDE_FRAME_TYPES = [
 
 export type ClaudeFrameType = (typeof CLAUDE_FRAME_TYPES)[number];
 
-/** The frames a hub sends the companion, which it must be able to read. */
+/**
+ * The frames a hub sends the companion, which it must be able to read. A `permission_response` may
+ * carry `updatedInput`, the SDK's own shape for a tool that runs with the operator's answer merged
+ * in — how an `AskUserQuestion` is answered (ADR 0032).
+ */
 export const CLAUDE_INPUT_TYPES = ["prompt", "permission_response", "request"] as const;

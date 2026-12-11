@@ -27,6 +27,13 @@ Rules carried over from v0.1, each with the test that now holds it:
   lookup is a promise in the output queue, raced with the deadline, so a wedged lookup costs its own
   slot and not the deltas behind it. A miss writes no frame. (`host.test.ts`,
   `transcript.test.ts`)
+- **Busy is counted, not toggled.** A message sent while a turn runs is queued by the CLI for the
+  next turn, so one prompt is one `result`; the companion stays busy between them rather than
+  reporting idle in the gap the relay's reap and the hub's idle sweep watch. (`host.test.ts`)
+- **Nothing leaves early.** stdout under the relay is a pipe, so every exit waits for the writes to
+  drain, and a stop waits for the query to finish before it exits: the `host_error` that says the SDK
+  is missing and the `host_exit` that ends the transcript are written this way and would otherwise be
+  lost. (`main.ts`)
 - **The MCP config is a path.** The SDK's `mcpServers` option becomes an inline `--mcp-config '<json>'`
   and prints the bearer token in `ps`; the file refers to `${STIGMERGY_MCP_TOKEN}` and
   `strictMcpConfig` is not set, so the operator's own servers still load. (`host.test.ts` § starting
@@ -41,6 +48,7 @@ Rules carried over from v0.1, each with the test that now holds it:
   so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
 - **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
   list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
-- **Questions, for now.** `AskUserQuestion` reaches `canUseTool` and its answer is documented
-  (`updatedInput` carrying `answers`), so the card is buildable; it lands with the translator slice
-  that owns the frame shapes.
+- **The question card, for now.** The answer channel exists here — a `permission_response` may carry
+  `updatedInput`, which merges over the tool's input, and `{...input, answers}` is exactly what
+  `AskUserQuestion` expects — but the card itself is the translator slice's work, because the frame
+  the hub sends is the card's shape.
