@@ -2,11 +2,19 @@
   "name": "@stigmergy-dev/harness-claude",
   "version": "0.0.0",
   "private": true,
-  "description": "The claude harness.",
+  "description": "The claude harness: the Agent SDK companion, and the translator from its frames.",
   "license": "Apache-2.0",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host/main.ts"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@stigmergy-dev/testing": "workspace:*",
+    "@types/node": "^26.6.11",
+    "vitest": "5.1.2"
   }
 }

@@ -3,7 +3,13 @@ import { pathToFileURL } from "node:url";
 import { type Script, writeScript } from "../script.ts";
 import { FAKE_CLAUDE_ENV } from "./env.ts";
 
-export { FAKE_CLAUDE_ENV, FAKE_CLAUDE_SESSION } from "./env.ts";
+export {
+  CLAUDE_FRAME_TYPES,
+  CLAUDE_INPUT_TYPES,
+  type ClaudeFrameType,
+  FAKE_CLAUDE_ENV,
+  FAKE_CLAUDE_SESSION,
+} from "./env.ts";
 
 export interface FakeClaudeOptions {
   script?: Script;

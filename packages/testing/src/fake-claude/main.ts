@@ -6,7 +6,8 @@
 //   claude-host [--cwd <dir>] [--mode <mode>] [--model <id>] [--mcp-config <path>]
 //               [--resume <id> [--fork]]
 //
-// in   {type:"prompt", content}  {type:"permission_response", id, decision}
+// in   {type:"prompt", content}  {type:"permission_response", id, decision, updatedInput?}
+//      `updatedInput` merges over the tool's input, which is how a question's answers travel
 //      {type:"request", id, method, params}   interrupt, setModel, setPermissionMode, models,
 //                                             commands, context, limits
 // out  the SDK's records (system, stream_event, assistant, user, result), turn_start and

@@ -1,0 +1,54 @@
+# The claude harness
+
+Two halves, sharing nothing with pi beyond `@stigmergy-dev/protocol` (G8). [`src/hub/`](../../packages/harnesses/claude/src)
+will hold the capability list, the spawn that names the companion, the command mapping and the
+translator; [`src/host/`](../../packages/harnesses/claude/src/host) holds the companion — the Agent
+SDK's `query()`, owned by a process under a relay instead of by the hub (ADR 0032).
+
+## The companion
+
+Its frames are the vocabulary in `CLAUDE_FRAME_TYPES`
+([`packages/testing/src/fake-claude/env.ts`](../../packages/testing/src/fake-claude/env.ts)), and the
+fake companion the hub's tests drive writes the same ones. A new frame is a change to that list, the
+fake, this companion and the translator in one pull request.
+
+Rules carried over from v0.1, each with the test that now holds it:
+
+- **The first prompt goes straight in.** In streaming-input mode the CLI emits `system/init` only
+  after it holds a user record, so gating the first prompt on the id init carries is a deadlock that
+  costs the first turn its whole timeout. Frames before init carry an empty `session_id`.
+  (`host.test.ts` § a turn)
+- **A permission is settled before it resolves.** The `canUseTool` closure waits; the settlement
+  frame is written first, then the SDK's promise resolves, so a client attaching later drops a card
+  nothing waits on. Every path settles: the operator's answer, the CLI aborting the request, an
+  interrupt, a shutdown, and the exit. (`host.test.ts` § a permission)
+- **A skill's expansion is waited for at most two seconds.** The expanded `SKILL.md` is written only
+  to the CLI's transcript, so the companion reads a 2 MB tail on a 100 ms poll behind a deadline; the
+  lookup is a promise in the output queue, raced with the deadline, so a wedged lookup costs its own
+  slot and not the deltas behind it. A miss writes no frame. (`host.test.ts`,
+  `transcript.test.ts`)
+- **Busy is counted, not toggled.** A message sent while a turn runs is queued by the CLI for the
+  next turn, so one prompt is one `result`; the companion stays busy between them rather than
+  reporting idle in the gap the relay's reap and the hub's idle sweep watch. (`host.test.ts`)
+- **Nothing leaves early.** stdout under the relay is a pipe, so every exit waits for the writes to
+  drain, and a stop waits for the query to finish before it exits: the `host_error` that says the SDK
+  is missing and the `host_exit` that ends the transcript are written this way and would otherwise be
+  lost. (`main.ts`)
+- **The MCP config is a path.** The SDK's `mcpServers` option becomes an inline `--mcp-config '<json>'`
+  and prints the bearer token in `ps`; the file refers to `${STIGMERGY_MCP_TOKEN}` and
+  `strictMcpConfig` is not set, so the operator's own servers still load. (`host.test.ts` § starting
+  the query)
+- **The deferred-builtins line is this harness's.** Tool search defers `Agent`, `AskUserQuestion` and
+  `ListAgents` without listing them as deferred, so the model concludes it cannot spawn a subagent.
+
+## What this harness does not build
+
+- **A desk prompt.** Headless claude has no dialog on the host's screen. The SDK's
+  `request_user_dialog` is the opposite: the CLI asks _us_ to render it, and fails closed on absence,
+  so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
+- **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
+  list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
+- **The question card, for now.** The answer channel exists here — a `permission_response` may carry
+  `updatedInput`, which merges over the tool's input, and `{...input, answers}` is exactly what
+  `AskUserQuestion` expects — but the card itself is the translator slice's work, because the frame
+  the hub sends is the card's shape.
