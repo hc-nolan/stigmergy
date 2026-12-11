@@ -30,3 +30,15 @@ Then two or three sentences: how it was established, and what to do differently.
 or the file it concerns.
 
 No entries yet.
+
+## A translator has two halves, and the tests usually only hold one
+
+Conditions: any harness whose frames are owned by a companion process, where the log holds both
+`in` and `out` records (`packages/harnesses/*/src/hub/translate.ts`).
+
+Twice now a claude defect has been invisible to a passing unit test: the exit path was never wired
+(#33), and the operator's own prompt was reported as an unbridged record while the transcript showed
+no user turn (#34). Both were branches on a direction or a record the fake never emitted in a test,
+and both fell out in seconds of driving the app. A pure-function test proves the records it feeds;
+it cannot prove the ones nothing feeds. Run the harness end to end — `e2e/claude.spec.ts` plus the
+hub's fake-companion spawn test — before believing a translator is complete.
