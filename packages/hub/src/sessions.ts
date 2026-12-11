@@ -44,6 +44,12 @@ export interface SessionRecord {
   lastActivity: number;
   /** The harness's own session id, when it has one. Resume takes it; nothing durable is keyed by it. */
   agentSessionId?: string;
+  /**
+   * The permission mode the harness last reported. Its values belong to the harness, so nothing
+   * here interprets them; the transcript's `mode` events are where the reports themselves live
+   * (ADR 0032).
+   */
+  mode?: string;
 }
 
 export interface NewSession {
@@ -67,10 +73,11 @@ interface SessionRow {
   unread: number;
   last_activity: number;
   agent_session_id: string | null;
+  mode: string | null;
 }
 
 const COLUMNS =
-  "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity, agent_session_id";
+  "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity, agent_session_id, mode";
 
 function toRecord(row: SessionRow): SessionRecord {
   return {
@@ -86,6 +93,7 @@ function toRecord(row: SessionRow): SessionRecord {
     unread: row.unread === 1,
     lastActivity: row.last_activity,
     ...(row.agent_session_id === null ? {} : { agentSessionId: row.agent_session_id }),
+    ...(row.mode === null ? {} : { mode: row.mode }),
   };
 }
 
@@ -196,6 +204,15 @@ export function setSeqHigh(db: Database, id: SessionId, seq: number): void {
 /** Set a session's status. The session row is live state: it is broadcast, never written as an event. */
 export function setSessionStatus(db: Database, id: SessionId, status: SessionStatus): void {
   const result = db.prepare("update session set status = ? where id = ?").run(status, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/**
+ * Set a session's permission mode. Like the status, it is live state: the client shows it on the
+ * session, and the transcript keeps the `mode` event that put it there.
+ */
+export function setSessionMode(db: Database, id: SessionId, mode: string): void {
+  const result = db.prepare("update session set mode = ? where id = ?").run(mode, id);
   if (result.changes === 0) throw new Error(`no such session: ${id}`);
 }
 

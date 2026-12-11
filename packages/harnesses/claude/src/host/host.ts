@@ -403,8 +403,11 @@ export class ClaudeHost {
       case "interrupt":
         await query.interrupt?.();
         for (const id of [...this.#pending.keys()]) this.#settlePermission(id, "cancelled");
-        this.#outstanding = 0;
-        this.#setBusy(false);
+        // The interrupted turn is accounted for by its own `result`, so nothing is zeroed here: a
+        // prompt already queued behind it (`steer` writes the interrupt and the prompt together) is a
+        // turn of its own, and reporting the session idle while it runs is the state the relay's reap
+        // and the hub's sweep must never see.
+        this.#setBusy(this.#outstanding > 0);
         return null;
       case "setModel": {
         const value = typeof params.value === "string" ? params.value : "";
@@ -488,7 +491,12 @@ export class ClaudeHost {
     const pending = this.#pending.get(id);
     if (pending === undefined) return;
     this.#pending.delete(id);
-    const input = updated === undefined ? pending.input : { ...pending.input, ...updated };
+    let input = updated === undefined ? pending.input : { ...pending.input, ...updated };
+    // An answer arrives keyed by the card's own indices — `q0: "o1,o2"` — because that is what the
+    // hub's question card carries. The CLI wants question text to answer, so it is rewritten here,
+    // where the questions are (ADR 0032).
+    const answers = input.answers;
+    if (isRecord(answers)) input = { ...input, answers: answersFor(pending.input, answers) };
     let result: Json;
     if (decision === DECISION_ALLOW) {
       result = { behavior: "allow", updatedInput: input };
@@ -505,6 +513,36 @@ export class ClaudeHost {
     this.#emit({ type: "permission_settled", id, decision });
     pending.resolve(result);
   }
+}
+
+/**
+ * The card's index-keyed answer as the CLI's own shape: question text to answer, several labels
+ * separated by a comma, free text as itself. A key that is already question text passes through.
+ */
+function answersFor(cardInput: Json, answers: Json): Record<string, string> {
+  const questions = Array.isArray(cardInput.questions) ? (cardInput.questions as Json[]) : [];
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(answers)) {
+    if (typeof value !== "string") continue;
+    const keyed = /^q(\d+)$/.exec(key);
+    const question = keyed === null ? undefined : questions[Number(keyed[1])];
+    const text =
+      typeof question?.question === "string" ? question.question : keyed === null ? key : undefined;
+    if (text === undefined || text.length === 0) continue;
+    const options = Array.isArray(question?.options) ? (question.options as Json[]) : [];
+    const labels = value
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+      .map((part) => {
+        const option = /^o(\d+)$/.exec(part);
+        if (option === null) return part;
+        const chosen = options[Number(option[1])];
+        return typeof chosen?.label === "string" ? chosen.label : part;
+      });
+    if (labels.length > 0) out[text] = labels.join(", ");
+  }
+  return out;
 }
 
 /** A JSON object, which is what an `updatedInput` has to be to merge into a tool's input. */

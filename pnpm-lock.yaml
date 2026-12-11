@@ -40,6 +40,10 @@ importers:
   packages/forges/onedev: {}
 
   packages/harnesses/claude:
+    dependencies:
+      '@stigmergy-dev/protocol':
+        specifier: workspace:*
+        version: link:../../protocol
     devDependencies:
       '@stigmergy-dev/testing':
         specifier: workspace:*

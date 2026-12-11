@@ -48,6 +48,12 @@ export type SessionEvent =
       /** Set for a to-do call: the agent's list as it stands now. */
       todos?: TodoItem[];
     }
+  /**
+   * The permission mode the harness reports the session is in. Its values belong to the harness, so
+   * a reader shows them and never interprets them. Emitted from the frames that carry one, because
+   * the mode has two writers — the client's command and the agent itself (ADR 0032):
+   */
+  | { type: "mode"; mode: string }
   | {
       type: "permission";
       id: string;
@@ -103,6 +109,7 @@ export const SESSION_EVENT_TYPES = [
   "delta",
   "thinking",
   "tool",
+  "mode",
   "permission",
   "permission-resolved",
   "question",

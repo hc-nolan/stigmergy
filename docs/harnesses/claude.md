@@ -1,9 +1,29 @@
 # The claude harness
 
-Two halves, sharing nothing with pi beyond `@stigmergy-dev/protocol` (G8). [`src/hub/`](../../packages/harnesses/claude/src)
-will hold the capability list, the spawn that names the companion, the command mapping and the
-translator; [`src/host/`](../../packages/harnesses/claude/src/host) holds the companion — the Agent
-SDK's `query()`, owned by a process under a relay instead of by the hub (ADR 0032).
+Two halves, sharing nothing with pi beyond `@stigmergy-dev/protocol` (G8).
+[`src/hub/`](../../packages/harnesses/claude/src/hub) holds the capability list, the spawn, the
+command mapping and the translator from the companion's frames;
+[`src/host/`](../../packages/harnesses/claude/src/host) holds the companion — the Agent SDK's
+`query()`, owned by a process under a relay instead of by the hub (ADR 0032).
+
+## The hub half
+
+- **Thirteen capabilities, and the evidence for each is in ADR 0032.** `thinkingLevels` is absent on
+  purpose: effort levels exist per model, but nothing in this build can produce the list a picker
+  would show, and a control that cannot fill itself is worse than no control.
+- **`spawn()` returns the companion's argv and never a companion hash.** The hub is the only party
+  holding the bytes it installed, so it attaches `companion: {name, hash}` to the spec itself; a
+  harness naming a hash it could not check would be a version string with no meaning.
+- **`steer` is `interrupt`, then the prompt** — a new turn, and the client's copy says so. The CLI has
+  no way to fold a message into a running turn, so claiming otherwise in the UI would be a lie about
+  what happened.
+- **A question's answer travels by index.** The hub's card carries no question text (its answers are
+  keyed by question and option index), so the command sends `{answers: {q0: "o1"}}` and the
+  companion — which holds the questions — rewrites it into the CLI's `{question text: label}`.
+- **The translator uses the ids the frames carry** (a permission's uuid, a tool call's `toolu_…`, a
+  message's `msg_…`) and mints from the record offset where none exists, which is what makes a
+  reindex reproduce a transcript rather than resemble one. It adds a `mode` event for the permission
+  mode's two writers, and one named notice per record type it cannot draw.
 
 ## The companion
 
@@ -48,7 +68,11 @@ Rules carried over from v0.1, each with the test that now holds it:
   so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
 - **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
   list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
-- **The question card, for now.** The answer channel exists here — a `permission_response` may carry
-  `updatedInput`, which merges over the tool's input, and `{...input, answers}` is exactly what
-  `AskUserQuestion` expects — but the card itself is the translator slice's work, because the frame
-  the hub sends is the card's shape.
+- **A question's card is the protocol's own.** `AskUserQuestion` reaches `canUseTool` like any other
+  tool, so its card is a `question` event and its answer travels as `permission_response` with
+  `updatedInput`, which merges over the tool's input — `{...input, answers}` is exactly what the CLI
+  reads. `annotations` (a note attached to a preview selection) are not sent: this build's card has
+  no field to type one into.
+- **Nothing here is selectable yet.** A claude session's argv is the companion's, so the hub must
+  attach the installed bundle (`companion: {name, hash}`) before `relay.spawn`: that install, and the
+  build that produces the bundle, is the next slice.
