@@ -9,6 +9,7 @@ export {
   type ClaudeFrameType,
   FAKE_CLAUDE_ENV,
   FAKE_CLAUDE_SESSION,
+  FAKE_CLAUDE_VERSION,
 } from "./env.ts";
 
 export interface FakeClaudeOptions {

@@ -1,6 +1,7 @@
 # 0003. tsdown for single-file bundles; the file's hash is its version
 
-Status: accepted · 2026-12-07 · its hash is superseded by [0011](0011-content-hash.md)
+Status: accepted · 2026-12-07 · its hash is superseded by [0011](0011-content-hash.md), its rename step
+by [0033](0033-a-bundle-keeps-its-build-name.md)
 
 ## Context
 

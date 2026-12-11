@@ -44,6 +44,7 @@ import {
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { adoptSessions, startDriver } from "./adopt.ts";
 import { type CardKind, isOpen, type OpenCard, openCards, pruneCards, trackCard } from "./cards.ts";
+import { type CompanionInstallHost, type CompanionRef, Companions } from "./companion.ts";
 import type { Database } from "./db.ts";
 import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
@@ -111,7 +112,11 @@ const MODE_REQUEST_MS = 30_000;
  * satisfies this, as it satisfies the driver's `RelayReader` — dialling or spawning a hostd is the
  * caller's job, so the server never learns that a transport exists.
  */
-export type HostConnection = RelayReader & RelayWriter & HostSpawn & HostStop;
+export type HostConnection = RelayReader &
+  RelayWriter &
+  HostSpawn &
+  HostStop &
+  CompanionInstallHost;
 
 /** The one write the server makes: a command's frame, or one part of one, for a session's agent. */
 export interface RelayWriter {
@@ -210,6 +215,8 @@ class Hub implements HubServer {
   readonly #log: EventLog;
   readonly #host: HostConnection;
   readonly #registry: HarnessRegistry;
+  /** What puts a harness's companion on the host, and what to attach to the spawn afterwards. */
+  readonly #companions: Companions;
   readonly #hostName: string;
   readonly #webRoot: string | undefined;
   readonly #bind: string;
@@ -260,6 +267,7 @@ class Hub implements HubServer {
     this.#log = options.log;
     this.#host = options.host;
     this.#registry = options.registry;
+    this.#companions = new Companions(options.host);
     this.#hostName = options.hostName;
     this.#webRoot = options.webRoot;
     this.#bind = options.bind ?? "127.0.0.1";
@@ -298,10 +306,18 @@ class Hub implements HubServer {
     this.#inventory = inventory;
     this.#harnessList = this.#registry.harnesses().map((harness) => {
       const detected = harness.detect(inventory);
+      // A harness this build cannot ship is not one a client may offer, whatever the host has: a
+      // bundle that was never built means a session that cannot start (ADR 0032). The reason is said
+      // out loud too: a picker that silently omits a harness is the one place a default could be
+      // wrong and nobody could read why.
+      const missing = this.#companions.cannotShip(harness);
+      if (missing !== undefined) {
+        process.stderr.write(`hub: ${harness.name} cannot be offered here: ${missing}\n`);
+      }
       return {
         name: harness.name,
         capabilities: harness.capabilities,
-        installed: detected.installed,
+        installed: detected.installed && missing === undefined,
         ...(detected.version === undefined ? {} : { version: detected.version }),
       } satisfies HarnessInfo;
     });
@@ -664,6 +680,14 @@ class Hub implements HubServer {
       );
       return;
     }
+    // The one thing about a harness this hub carries that the host's inventory cannot say: whether
+    // the companion this build ships was built. Refused here, before a row exists, so the client gets
+    // the reason rather than a session that starts and fails.
+    const missing = this.#companions.cannotShip(harness);
+    if (missing !== undefined) {
+      this.#send(connection, errorFrame(id, "unsupported", missing));
+      return;
+    }
 
     const session = createSession(this.#db, {
       host: this.#hostName,
@@ -699,7 +723,26 @@ class Hub implements HubServer {
     }
 
     try {
-      await this.#host.request("relay.spawn", { sessionId: session.id, ...spec }).result;
+      // The companion goes on the host first, and the spec names it by the hash of the bytes just
+      // sent: a relay that runs before its companion is installed is a spawn hostd refuses.
+      let companion: CompanionRef | undefined = await this.#companions.ensure(harness);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await this.#host.request("relay.spawn", {
+            sessionId: session.id,
+            ...spec,
+            ...(companion === undefined ? {} : { companion }),
+          }).result;
+          break;
+        } catch (error) {
+          // A host that says it has no such companion has lost the install — a state directory that
+          // was wiped, or a host replaced under a running hub. Forget that hash and send it again,
+          // once: a second refusal is the host's answer, not a stale cache.
+          if (attempt > 0 || companion === undefined || !isNotFound(error)) throw error;
+          this.#companions.forget(companion);
+          companion = await this.#companions.ensure(harness);
+        }
+      }
       const driver = startDriver({
         db: this.#db,
         log: this.#log,
@@ -1307,6 +1350,15 @@ function textOf(data: RawData): string {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether the host answered that it does not have something, which for a companion means it lost it. */
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "not-found"
+  );
 }
 
 /** A page cursor is a position, not any number: a negative or fractional one is a client's mistake. */

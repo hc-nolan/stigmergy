@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "node packages/hub/src/main.ts",
     "build:web": "pnpm --filter @stigmergy-dev/web build",
+    "build:companions": "pnpm --filter @stigmergy-dev/harness-claude build",
     "typecheck": "pnpm -r --no-bail typecheck",
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
@@ -22,6 +23,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.65.2",
+    "@stigmergy-dev/harness-claude": "workspace:*",
     "@stigmergy-dev/harness-pi": "workspace:*",
     "@stigmergy-dev/hub": "workspace:*",
     "@stigmergy-dev/testing": "workspace:*",

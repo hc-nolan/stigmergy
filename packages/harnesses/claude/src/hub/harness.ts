@@ -4,6 +4,8 @@
 // values — a `RelaySpec`, frames, an injection into the agent's own prompt channel. The hub holds a
 // `Harness` and asks it questions; no code path branches on the name.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type {
   Capability,
   ClientCommand,
@@ -45,6 +47,30 @@ export const CLAUDE_CAPABILITIES: readonly Capability[] = [
 const CLAUDE_PROBE: string[] = ["claude", "--version"];
 
 /**
+ * The companion bundle this build ships: tsdown's one file (`pnpm build:companions`, ADR 0003). The
+ * path is this package's own, because the hub runs the workspace it was started from.
+ */
+const COMPANION_FILE = resolve(import.meta.dirname, "..", "..", "dist", "claude.mjs");
+
+/** Where the build writes it, exported so a test can say which of the two states it is in. */
+export const CLAUDE_COMPANION_FILE = COMPANION_FILE;
+
+/**
+ * The companion's bytes, read when the hub installs them. A build that has not run is refused with
+ * the command that fixes it, because the alternative is a session that starts with nothing in front
+ * of its argv and ends in a frame no one can read.
+ */
+function companionBundle(): Uint8Array {
+  try {
+    return readFileSync(COMPANION_FILE);
+  } catch {
+    throw new Error(
+      `the claude companion is not built here (${COMPANION_FILE}): run \`pnpm build:companions\``,
+    );
+  }
+}
+
+/**
  * The standing instruction of docs/architecture.md § Memory, in the channel this harness has for it:
  * the CLI's append-system-prompt. It names no memory tool, because this build has none to give a
  * session, and an instruction promising tooling the session lacks is worse than none.
@@ -59,6 +85,9 @@ export const claudeHarness: Harness = {
   name: "claude",
   capabilities: CLAUDE_CAPABILITIES,
   probe: CLAUDE_PROBE,
+  // The agent SDK's query belongs to the process that created it, so it lives under the relay rather
+  // than on the hub (ADR 0032). What the hub installs and hashes is that process's one file.
+  companion: { name: "claude", bundle: companionBundle },
 
   translator() {
     return { initial: initialTranslateState, translate };

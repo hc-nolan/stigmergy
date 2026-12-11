@@ -43,6 +43,10 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      # The companion is a bundle, not source: the tests that hold it to what the hub ships — one
+      # file, no dependencies — only run against a build, so a broken build config fails here rather
+      # than on a host that installed it.
+      - run: pnpm build:companions
       - run: pnpm typecheck
       - run: pnpm test
 

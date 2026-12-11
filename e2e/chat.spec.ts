@@ -174,6 +174,9 @@ test("renders the new-session form on the phone", async ({ page }, testInfo) => 
   const form = page.getByTestId("new-session-form");
   await expect(form).toBeVisible();
   await expect(form.getByTestId("harness-picker")).toContainText("pi");
+  // And claude, which this hub also carries: its CLI is on the host and this build can ship its
+  // companion, so a client is offered it (ADR 0032). Nothing here spawns one.
+  await expect(form.getByTestId("harness-picker")).toContainText("claude");
   await expect(form.getByTestId("cwd-input")).toBeVisible();
   // Close without spawning: a second row would leak into the shared hub for the wide project.
   await page.getByTestId("new-session").click();

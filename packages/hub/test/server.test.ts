@@ -1,8 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { claudeHarness } from "@stigmergy-dev/harness-claude";
 import { PI_CAPABILITIES, piArgv, piHarness } from "@stigmergy-dev/harness-pi";
 import {
   type ClientMessage,
+  type Harness,
   type HubFrame,
   MAX_RECORD_BYTES,
   mintSessionId,
@@ -11,7 +13,14 @@ import {
   type SessionId,
   type StoredEvent,
 } from "@stigmergy-dev/protocol";
-import { FakeHost, HostdClient, type Isolation, useIsolation } from "@stigmergy-dev/testing";
+import {
+  FAKE_CLAUDE_VERSION,
+  FakeHost,
+  fakeClaudeCompanion,
+  HostdClient,
+  type Isolation,
+  useIsolation,
+} from "@stigmergy-dev/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { type RawData, WebSocket } from "ws";
 import {
@@ -1145,7 +1154,7 @@ describe("spawning a session", () => {
     const wire = await connect(opened.hub);
     await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
 
-    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    wire.send({ type: "spawn", id: 1, harness: "no-such-harness", cwd: opened.iso.home });
     await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
     expect(wire.of("error").find((frame) => frame.id === 1)).toMatchObject({
       error: { code: "unsupported" },
@@ -1183,6 +1192,139 @@ describe("spawning a session", () => {
     // Nothing was started, and the existing exited row is the only one.
     expect([...opened.hub.drivers.keys()]).toEqual([]);
     expect(getSession(opened.db, opened.session.id)?.status).toBe("exited");
+  }, 30_000);
+});
+
+// A harness whose agent runs under a companion (ADR 0032): the hub sends the bytes to the host, the
+// spawn names the hash it computed, and the relay runs the installed bundle. The claude harness's own
+// bundle needs a build and an SDK, so these tests hand the hub the fake companion instead — the same
+// bytes, the same install, a process that answers without either.
+describe("a harness with a companion", () => {
+  /** The real claude harness, shipping the fake companion the relay can actually run here. */
+  function withFakeCompanion(harness: Harness = claudeHarness): Harness {
+    return { ...harness, companion: { name: "claude", bundle: () => fakeClaudeCompanion() } };
+  }
+
+  it("installs the bundle by hash, then spawns the relay under it", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    // The CLI probe is answered by the fake `claude` on PATH, so the host says it is installed and
+    // this build says it can ship a companion: the pair a client needs before it offers one.
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "claude", installed: true, version: FAKE_CLAUDE_VERSION }),
+    );
+
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+
+    // On the host it is one file, named by the hash of the bytes the hub sent it.
+    const installed = readdirSync(opened.host.companionsDir);
+    expect(installed).toEqual([expect.stringMatching(/^claude-sha384-[0-9a-f]{96}\.mjs$/)]);
+
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    wire.send({ type: "command", id: 3, sessionId, command: { type: "prompt", text: "hello" } });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    // The fake companion's plain turn, translated: deltas coalesced into one assistant message, and
+    // the turn's end taking the session idle.
+    await untilEvent(
+      wire,
+      (event) =>
+        event.type === "message" && event.role === "assistant" && event.text === "Hello world",
+    );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
+      ),
+    );
+    expect(getSession(opened.db, sessionId)?.harness).toBe("claude");
+  }, 30_000);
+
+  it("installs it once for a second session, because a hash is immutable", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    for (const id of [1, 2]) {
+      wire.send({ type: "spawn", id, harness: "claude", cwd: opened.iso.home });
+      await wire.until((frames) =>
+        frames.some((frame) => frame.type === "spawned" && frame.id === id),
+      );
+    }
+    expect(readdirSync(opened.host.companionsDir)).toHaveLength(1);
+  }, 30_000);
+
+  it("sends it again when the host has lost the install it thought it had", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+
+    // The host losing its companions is a wiped state directory, or a host replaced under a running
+    // hub: a cache that never heals would refuse every session until the hub restarted.
+    rmSync(opened.host.companionsDir, { recursive: true, force: true });
+    wire.send({ type: "spawn", id: 2, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 2),
+    );
+
+    expect(readdirSync(opened.host.companionsDir)).toEqual([
+      expect.stringMatching(/^claude-sha384-[0-9a-f]{96}\.mjs$/),
+    ]);
+    expect(wire.of("error")).toEqual([]);
+  }, 30_000);
+
+  it("refuses a harness whose companion this build cannot ship, before a row exists", async () => {
+    const unbuilt: Harness = {
+      ...claudeHarness,
+      companion: {
+        name: "claude",
+        bundle: () => {
+          throw new Error("the claude companion is not built here: run `pnpm build:companions`");
+        },
+      },
+    };
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, unbuilt]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    // Not offered to a client: a harness that can only work after someone runs a build is not
+    // installed, whatever the host's CLI inventory says.
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "claude", installed: false }),
+    );
+
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+    expect(wire.of("error").find((frame) => frame.id === 1)).toMatchObject({
+      error: { code: "unsupported", message: expect.stringContaining("pnpm build:companions") },
+    });
+    // The refusal came before the row: nothing was created, and nothing was installed.
+    expect(wire.of("session").filter((frame) => frame.session.harness === "claude")).toEqual([]);
+    expect(existsSync(opened.host.companionsDir)).toBe(false);
   }, 30_000);
 });
 

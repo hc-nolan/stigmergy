@@ -19,6 +19,16 @@ let {
 // initial value.
 // svelte-ignore state_referenced_locally
 let typed = $state(card.prefill ?? "");
+
+/**
+ * A settled card, in the words it offered. A harness's decision is a value (`allow`), not a
+ * sentence, and two harnesses may spell the same choice differently; the card's own options are
+ * the one place the label it was chosen from exists. A decision with no option — `cancelled`, an
+ * abort — is shown as it arrived.
+ */
+function label(value: string): string {
+  return card.options?.find((option) => option.value === value)?.label ?? value;
+}
 </script>
 
 <div class="card" data-testid="permission-card">
@@ -27,7 +37,7 @@ let typed = $state(card.prefill ?? "");
     <p class="message">{card.message}</p>
   {/if}
   {#if decision !== undefined}
-    <p class="decision" data-testid="permission-decision">Answered: {decision}</p>
+    <p class="decision" data-testid="permission-decision">Answered: {label(decision)}</p>
   {:else}
     {#if card.kind === "select"}
       <div class="controls">
