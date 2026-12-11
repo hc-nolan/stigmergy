@@ -71,8 +71,10 @@ Every path settles: the operator's answer, an SDK-side abort on the request's ow
 a shutdown, and `host_exit`. The translator turns the companion's `permission_settled` into
 `permission-resolved` and takes the card's id from the frame — the companion's own uuid, in the raw
 log, so a reindex reproduces it. The `in` frame of an answer is the request, not the outcome: a card
-whose settlement never arrived stays open, which is the truth about it. (ADR 0030 already refuses an
-answer for a card the hub never raised, so a settlement can never be invented on either side.)
+whose settlement never arrived stays open, which is the truth about it. The companion settles only ids
+it raised, so a `permission-resolved` always answers a card that existed — what the hub may not yet
+know is that it did, in the one-commit window ADR 0030 records, where an answer is forwarded rather
+than refused.
 
 **The turn is the companion's report.** It emits `turn_start` when a prompt goes down and
 `agent_settled` when the turn ends — including on a `result`, which is the CLI's own end-of-turn
@@ -127,8 +129,9 @@ middle. A pre-spawn refusal needs the probe, and the probe belongs with the reci
   translator, the command mapping, the capability list — is a hub deploy that touches no host (G6, G7).
 - The fake companion's frame vocabulary is the contract. A new frame type is a `packages/testing`
   change in the same pull request as the companion and translator that use it.
-- The companion holds no state of its own beyond what the SDK holds: no queue, no card list, no
-  session table. Anything durable is the hub's, and anything the hub must know is a frame.
+- The companion holds no durable state: no queue, no card list, no session table. What it keeps in
+  memory is one turn's output order — the out-queue a skill lookup can hold — and it dies with the
+  process. Anything durable is the hub's, and anything the hub must know is a frame.
 - The one file the companion reads outside its own process is the CLI's transcript, only when a skill
   was invoked, only inside the deadline, and a miss is silence.
 - Claude declares the capabilities its frames prove. Nothing is declared because another harness has
@@ -185,5 +188,5 @@ unverified, and getting it wrong tells the model something the operator did not 
 
 **4. Which capabilities claude declares.** `steer`, `followUp`, `images` and `subagents` are each
 plausible for streaming input and none is proven by a frame yet. The recommendation is to declare
-only what a frame shows — permission, permissionModes, models, abort, resume, fork, slashCommands,
+only what a frame shows — permissions, permissionModes, models, abort, resume, fork, slashCommands,
 usageLimits, and the rest once there is a frame to point at.
