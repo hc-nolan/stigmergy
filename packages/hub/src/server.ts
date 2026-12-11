@@ -78,6 +78,32 @@ const WS_PATH = "/ws";
 
 /** Where a local page reads the token it has to present. */
 const TOKEN_PATH = "/token";
+/**
+ * A session as a client sees it, from the row and the harness this hub carries. The title is the
+ * directory's name until there is a name to show: a session's own name, activity and model are M2's,
+ * and an invented one would be worse than an honest default.
+ */
+export function sessionInfoOf(session: SessionRecord, harness: Harness | undefined): SessionInfo {
+  return {
+    id: session.id,
+    host: session.host,
+    harness: session.harness,
+    capabilities: harness === undefined ? [] : [...harness.capabilities],
+    cwd: session.cwd,
+    title: basename(session.cwd),
+    createdAt: session.createdAt,
+    status: session.status,
+    busy: session.status === "running",
+    ...(session.unread ? { unread: true } : {}),
+    ...(session.agentSessionId === undefined ? {} : { agentSessionId: session.agentSessionId }),
+    // The mode the agent last reported, from the transcript's `mode` events. Its values belong to the
+    // harness, so nothing here names one (ADR 0032).
+    ...(session.mode === undefined ? {} : { mode: session.mode }),
+  };
+}
+
+/** How long a mode switch outranks what the agent reports, in ms (ADR 0032). */
+const MODE_REQUEST_MS = 30_000;
 
 /**
  * What the server needs of a hostd connection: the raw log it reads, a command written to a
@@ -201,6 +227,8 @@ class Hub implements HubServer {
   #drivers: Map<SessionId, Driver> = new Map();
   /** What the host reported once at start, which spawn and the harness list read. */
   #inventory: Inventory | undefined;
+  /** A mode this hub asked for and has not seen confirmed, by session (ADR 0032). */
+  readonly #modeRequests = new Map<SessionId, { mode: string; until: number }>();
   /** The installed harnesses the client may spawn, from that inventory. */
   #harnessList: HarnessInfo[] = [];
   /**
@@ -573,13 +601,22 @@ class Hub implements HubServer {
     // here rather than in the agent, and the three queue commands never reach the harness at all.
     if (await this.#queued(connection, id, session, harness, command)) return;
 
-    const frames = harness.command(command, this.#sessionInfo(session, harness));
+    const frames = harness.command(command, sessionInfoOf(session, harness));
     if (!Array.isArray(frames)) {
       this.#send(
         connection,
         errorFrame(id, "unsupported", `${harness.name} has no channel for ${command.type}`),
       );
       return;
+    }
+    if (command.type === "mode") {
+      // Two writers report a mode: the client's switch and the agent itself. Until the switch lands,
+      // a report of the old value is the agent's lag, not news, so the row keeps what was asked for
+      // (ADR 0032). Bounded, because a request whose answer never arrives must not wedge the chip.
+      this.#modeRequests.set(sessionId, {
+        mode: command.mode,
+        until: Date.now() + MODE_REQUEST_MS,
+      });
     }
     await this.#write(sessionId, frames);
     // `ok` is the hub having taken the command, never the agent having carried it out: a refusal
@@ -781,7 +818,7 @@ class Hub implements HubServer {
     }
     // The mode has two writers, so the row follows whichever frame reported last (ADR 0032). It is
     // live state: written down and broadcast, not appended a second time.
-    if (mode !== undefined) {
+    if (mode !== undefined && this.#acceptsMode(sessionId, mode)) {
       setSessionMode(this.#db, sessionId, mode);
       this.#broadcastSession(sessionId);
     }
@@ -864,29 +901,22 @@ class Hub implements HubServer {
   #sessionFrame(session: SessionRecord): HubFrame {
     return {
       type: "session",
-      session: this.#sessionInfo(session, this.#registry.get(session.harness)),
+      session: sessionInfoOf(session, this.#registry.get(session.harness)),
     };
   }
 
   /**
-   * A session as the client sees it, from the row and the harness this hub carries. The title is
-   * the directory's name until there is a name to show: a session's own name, activity, model and
-   * mode are M2's, and an invented one would be worse than an honest default.
+   * Whether a reported mode is news: it is, unless this hub asked for a different one and has not
+   * heard back yet. The request clears when its value arrives, and expires on its own.
    */
-  #sessionInfo(session: SessionRecord, harness: Harness | undefined): SessionInfo {
-    return {
-      id: session.id,
-      host: session.host,
-      harness: session.harness,
-      capabilities: harness === undefined ? [] : [...harness.capabilities],
-      cwd: session.cwd,
-      title: basename(session.cwd),
-      createdAt: session.createdAt,
-      status: session.status,
-      busy: session.status === "running",
-      ...(session.unread ? { unread: true } : {}),
-      ...(session.agentSessionId === undefined ? {} : { agentSessionId: session.agentSessionId }),
-    };
+  #acceptsMode(sessionId: SessionId, mode: string): boolean {
+    const request = this.#modeRequests.get(sessionId);
+    if (request === undefined) return true;
+    if (request.mode === mode || Date.now() > request.until) {
+      this.#modeRequests.delete(sessionId);
+      return true;
+    }
+    return false;
   }
 
   /** The queue as a client reads it: the whole list, in the order it will be sent. */
@@ -961,7 +991,7 @@ class Hub implements HubServer {
             text: item.text,
             ...(item.images === undefined ? {} : { images: item.images }),
           },
-          this.#sessionInfo(session, harness),
+          sessionInfoOf(session, harness),
         );
         if (!Array.isArray(frames)) {
           // Nothing to carry it: put it back rather than lose what the operator typed.
@@ -1048,7 +1078,7 @@ class Hub implements HubServer {
           text: item.text,
           ...(item.images === undefined ? {} : { images: item.images }),
         },
-        this.#sessionInfo(session, harness),
+        sessionInfoOf(session, harness),
       );
     } catch (error) {
       frames = undefined;

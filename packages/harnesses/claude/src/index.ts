@@ -6,5 +6,4 @@ export {
   type TranslateState,
   type Translation,
   translate,
-  translateEnd,
 } from "./hub/translate.ts";

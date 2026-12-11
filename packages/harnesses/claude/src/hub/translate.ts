@@ -37,6 +37,8 @@ type Json = Record<string, unknown>;
 const DECISION_ALLOW = "allow";
 const DECISION_ALLOW_ALWAYS = "allow-always";
 const DECISION_DENY = "deny";
+/** As much of a console line as is worth storing (pi's limit, because a reader's is the same). */
+const MAX_RAW_CHARS = 4096;
 
 export interface TranslateState {
   /** The frame in progress, per direction. Nothing else about the agent is remembered. */
@@ -77,8 +79,48 @@ export interface Translation {
 
 /** One chunk of the raw log, translated. */
 export function translate(state: TranslateState, chunk: RawChunk): Translation {
-  const { state: frames, frames: ready } = pushRecord(state.frames, chunk.record, chunk.offset);
-  const draft: Draft = {
+  const draft = draftOf(state, chunk.next);
+  const record = chunk.record;
+
+  if ("exit" in record) {
+    // The agent is gone, so the frame in progress never completes; the frames it was holding are
+    // whole and still belong in the log. This is the branch the driver reaches on an `exit` record,
+    // and the only place a session is reported exited from the frames themselves.
+    const flushed = flushFrames(state.frames);
+    draft.frames = flushed.state;
+    for (const frame of flushed.frames) onFrame(draft, frame);
+    draft.status = "exited";
+    draft.events.push({ ts: record.ts, event: { type: "status", status: "exited" } });
+    const { code, signal } = record.exit;
+    if (signal !== null || (code !== null && code !== 0)) {
+      draft.events.push({
+        ts: record.ts,
+        event: {
+          type: "notice",
+          level: "error",
+          message:
+            signal !== null
+              ? `the agent was killed by ${signal}`
+              : `the agent exited with code ${code}`,
+        },
+      });
+    }
+    return finish(draft);
+  }
+
+  const joined = pushRecord(state.frames, record, chunk.offset);
+  draft.frames = joined.state;
+  // The offset stops at the first frame not yet emitted: a resume from inside one decodes half a
+  // line, and emitting past it would leave a hole a resume translates twice.
+  const waiting = waitingOffset(joined.state);
+  if (waiting !== undefined) draft.safeOffset = waiting;
+  for (const frame of joined.frames) onFrame(draft, frame);
+  return finish(draft);
+}
+
+function draftOf(state: TranslateState, next: number): Draft {
+  return {
+    frames: state.frames,
     events: [],
     coalesce: [],
     status: state.status,
@@ -88,21 +130,14 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
     ...(state.mode === undefined ? {} : { mode: state.mode }),
     limits: { ...state.limits },
     unbridged: [...(state.unbridged ?? [])],
+    safeOffset: next,
   };
+}
 
-  const ended = "dir" in chunk.record && chunk.record.dir === "err";
-  if (ended) {
-    // A console line is the agent's stderr: searchable, and the only place a failing extension or
-    // MCP server says why.
-    const text = "dir" in chunk.record ? String(chunk.record.data) : "";
-    if (text.length > 0)
-      draft.events.push({ ts: chunk.record.ts, event: { type: "raw", stream: "stderr", text } });
-  }
-  for (const frame of ready) onFrame(draft, frame);
-
+function finish(draft: Draft): Translation {
   return {
     state: {
-      frames,
+      frames: draft.frames,
       status: draft.status,
       ...(draft.message === undefined ? {} : { message: draft.message }),
       ...(draft.messageAt === undefined ? {} : { messageAt: draft.messageAt }),
@@ -112,50 +147,18 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
       ...(draft.unbridged.length === 0 ? {} : { unbridged: draft.unbridged }),
     },
     events: draft.events,
+    // An open message pins the checkpoint to where it started: everything the driver stored from
+    // there on is what a resume translates again (ADR 0027).
+    safeOffset: Math.min(draft.safeOffset, draft.messageAt ?? draft.safeOffset),
     ...(draft.coalesce.length === 0 ? {} : { coalesce: draft.coalesce }),
-    // The pinned pair: an open message, or a frame that is not whole, keeps the checkpoint where a
-    // resume can still mint the same ids and finish the same frame (ADR 0027).
-    safeOffset: Math.min(
-      chunk.next,
-      waitingOffset(frames) ?? chunk.next,
-      draft.messageAt ?? chunk.next,
-    ),
-  };
-}
-
-/** An `exit` record ends the log: nothing can follow it, and anything half-written is not a frame. */
-export function translateEnd(state: TranslateState, chunk: RawChunk): Translation {
-  const { state: frames, frames: ready } = flushFrames(state.frames);
-  const draft: Draft = {
-    events: [],
-    coalesce: [],
-    status: state.status,
-    ...(state.message === undefined ? {} : { message: state.message }),
-    ...(state.messageAt === undefined ? {} : { messageAt: state.messageAt }),
-    tools: { ...state.tools },
-    ...(state.mode === undefined ? {} : { mode: state.mode }),
-    limits: { ...state.limits },
-    unbridged: [...(state.unbridged ?? [])],
-  };
-  for (const frame of ready) onFrame(draft, frame);
-  draft.events.push({ ts: chunk.record.ts, event: { type: "status", status: "exited" } });
-  return {
-    state: {
-      frames,
-      status: "exited",
-      ...(Object.keys(draft.tools).length === 0 ? {} : { tools: draft.tools }),
-      ...(draft.mode === undefined ? {} : { mode: draft.mode }),
-      ...(Object.keys(draft.limits).length === 0 ? {} : { limits: draft.limits }),
-      ...(draft.unbridged.length === 0 ? {} : { unbridged: draft.unbridged }),
-    },
-    events: draft.events,
-    ...(draft.coalesce.length === 0 ? {} : { coalesce: draft.coalesce }),
-    safeOffset: chunk.next,
   };
 }
 
 interface Draft {
+  frames: FramesState;
   events: TranslatedEvent[];
+  /** Where a restart may begin, as this chunk's translation saw it. */
+  safeOffset: number;
   coalesce: string[];
   status: SessionStatus;
   message?: string;
@@ -182,16 +185,27 @@ function setStatus(draft: Draft, status: SessionStatus, ts: number, detail?: str
 }
 
 function onFrame(draft: Draft, frame: Frame): void {
+  const line = frame.text.trim();
+  if (line === "") return;
+
+  // The agent's own stderr: one `raw` event, indexed and clipped, and never a JSON frame whatever it
+  // happens to look like. Calling it stdout would be the one thing this log must not do.
+  if (frame.dir === "err") {
+    draft.events.push({ ts: frame.ts, event: { type: "raw", stream: "stderr", text: clip(line) } });
+    return;
+  }
+
   let record: Json;
   try {
     record = JSON.parse(frame.text) as Json;
   } catch {
-    // A line that is not JSON is not a frame the companion wrote; the raw log still has it, and a
-    // `raw` record is the honest way to show it.
-    draft.events.push({
-      ts: frame.ts,
-      event: { type: "raw", stream: frame.dir === "in" ? "stdout" : "stdout", text: frame.text },
-    });
+    // Not a JSON frame. On stdout the companion is saying something to a person, so keep it.
+    if (frame.dir === "out") {
+      draft.events.push({
+        ts: frame.ts,
+        event: { type: "raw", stream: "stdout", text: clip(line) },
+      });
+    }
     return;
   }
   if (record === null || typeof record !== "object") return;
@@ -298,8 +312,19 @@ function onFrame(draft: Draft, frame: Frame): void {
       return;
 
     case "response":
-      // The answer to a control the hub sent (models, commands, context). Nothing is drawn from it
-      // yet: the pickers are a slice of their own, and inventing a shape now would fix one twice.
+      // The answer to a control the hub sent (a mode switch, an interrupt). A success draws nothing
+      // — the pickers are a slice of their own — but a refusal means the operator's control did
+      // nothing, and silence about that is the one thing a transcript may not do (G13).
+      if (record.ok === false) {
+        draft.events.push({
+          ts,
+          event: {
+            type: "notice",
+            level: "warning",
+            message: `claude refused a control: ${str(record.error) ?? "no reason given"}`,
+          },
+        });
+      }
       return;
 
     default:
@@ -476,9 +501,12 @@ function onRateLimit(draft: Draft, record: Json, ts: number): void {
   const label = info === undefined ? undefined : LIMIT_LABELS[str(info.rateLimitType) ?? ""];
   const utilization = info?.utilization;
   if (label === undefined || typeof utilization !== "number") return;
+  // `utilization` is a share (1 = the window is spent). A value past 1 is over quota, which a meter
+  // should show as full rather than as nearly empty.
+  const percent = utilization <= 1 ? utilization * 100 : utilization;
   draft.limits[label] = {
     label,
-    percent: Math.max(0, Math.min(100, utilization * (utilization <= 1 ? 100 : 1))),
+    percent: Math.max(0, Math.min(100, percent)),
     ...(typeof info?.resetsAt === "number"
       ? { resetsAt: new Date(info.resetsAt * 1000).toISOString() }
       : {}),
@@ -639,6 +667,11 @@ function blocksToText(content: unknown): { text: string; thinking: string } {
     }
   }
   return { text: text.join("\n"), thinking: thinking.join("\n") };
+}
+
+/** A console line as much as a reader can use: a build log can be megabytes of nothing. */
+function clip(text: string): string {
+  return text.length <= MAX_RAW_CHARS ? text : `${text.slice(0, MAX_RAW_CHARS)}…`;
 }
 
 function str(value: unknown): string | undefined {

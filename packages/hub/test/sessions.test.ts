@@ -7,6 +7,7 @@ import {
   getSession,
   listSessions,
   openDatabase,
+  sessionInfoOf,
   setRawOffset,
   setSessionMode,
   setSessionStatus,
@@ -89,6 +90,21 @@ describe("the mode on the row", () => {
 
     setSessionMode(db, session.id, "acceptEdits");
     expect(getSession(db, session.id)?.mode).toBe("acceptEdits");
+    db.close();
+  });
+});
+
+describe("what a client is told about a session", () => {
+  it("carries the mode the agent reported, once something reports one", () => {
+    const db = openDatabase(":memory:");
+    const session = createSession(db, { host: "desk", harness: "claude", cwd: "/repo" });
+    setSessionMode(db, session.id, "plan");
+
+    // The row is where the mode lives; the frame a client reads is built from it, so a chip attaches
+    // mid-session with the value the transcript's last `mode` event reported (ADR 0032).
+    const row = getSession(db, session.id);
+    expect(row?.mode).toBe("plan");
+    expect(sessionInfoOf(row as NonNullable<typeof row>, undefined).mode).toBe("plan");
     db.close();
   });
 });

@@ -446,7 +446,7 @@ describe("a permission", () => {
     });
   });
 
-  it("cancels every open card on an interrupt, and says the turn is over", async () => {
+  it("cancels every open card on an interrupt, and leaves the turn's end to its result", async () => {
     const driver = await drive();
     driver.host.onFrame({ type: "prompt", content: "run something" });
     const held = driver.query.permission("Bash", { command: "ls" });
@@ -455,9 +455,32 @@ describe("a permission", () => {
     driver.host.onFrame({ type: "request", id: "r1", method: "interrupt", params: {} });
     await expect(held).resolves.toEqual({ behavior: "deny", message: "Denied by the operator" });
     await driver.until(() => driver.types().includes("response"));
-    expect(driver.types()).toContain("agent_settled");
     expect(driver.frames.filter((frame) => frame.type === "permission_settled")).toHaveLength(1);
-    expect(driver.frames.at(-1)).toMatchObject({ type: "response", id: "r1", ok: true });
+    // The interrupted turn is over when the CLI says so, not when the interrupt lands: a prompt
+    // queued behind it is a turn of its own and the session is still working.
+    expect(driver.types()).not.toContain("agent_settled");
+
+    driver.query.emit({ type: "result", subtype: "error_during_execution" });
+    await driver.until(() => driver.types().includes("agent_settled"));
+    expect(driver.frames.at(-1)).toMatchObject({ type: "agent_settled" });
+  });
+
+  it("stays busy when a steer interrupts one turn to start another", async () => {
+    const driver = await drive();
+    driver.host.onFrame({ type: "prompt", content: "first" });
+    // `steer` is interrupt-then-prompt (ADR 0032), and the companion reads frames in the order the
+    // hub wrote them.
+    driver.host.onFrame({ type: "request", id: "steer", method: "interrupt", params: {} });
+    driver.host.onFrame({ type: "prompt", content: "instead" });
+    driver.query.emit({ type: "result", subtype: "error_during_execution" });
+    await driver.until(() => driver.types().filter((type) => type === "result").length === 1);
+
+    // The steered turn has not reported yet, so the session is not idle: a reap here would kill it.
+    expect(driver.types()).not.toContain("agent_settled");
+
+    driver.query.emit({ type: "result", subtype: "success" });
+    await driver.until(() => driver.types().includes("agent_settled"));
+    expect(driver.types().filter((type) => type === "turn_start")).toHaveLength(1);
   });
 
   it("refuses a request that arrives after the session closed", async () => {

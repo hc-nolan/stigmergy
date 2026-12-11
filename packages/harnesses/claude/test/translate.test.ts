@@ -5,7 +5,6 @@ import {
   type TranslatedEvent,
   type TranslateState,
   translate,
-  translateEnd,
 } from "../src/index.ts";
 
 // The translator as what it is: a pure function over records. Every test feeds frames and reads
@@ -128,15 +127,29 @@ describe("a turn", () => {
   });
 
   it("mints a message id from the offset when no frame names one, so a reindex matches", () => {
-    const first = run([
-      chunk(500, record("out", { type: "stream_event", event: { type: "message_start" } })),
-    ]);
-    const again = run([
-      chunk(500, record("out", { type: "stream_event", event: { type: "message_start" } })),
-    ]);
+    const frames = (): ReturnType<typeof run> =>
+      run([
+        chunk(500, record("out", { type: "stream_event", event: { type: "message_start" } })),
+        chunk(
+          540,
+          record("out", {
+            type: "stream_event",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } },
+          }),
+        ),
+        chunk(
+          580,
+          record("out", {
+            type: "assistant",
+            message: { content: [{ type: "text", text: "hi" }] },
+          }),
+        ),
+      ]);
 
-    expect(lines(first.events)[0]).toMatchObject({ id: "m500" });
-    expect(lines(again.events)).toEqual(lines(first.events));
+    expect(lines(frames().events).find((event) => event.type === "delta")).toMatchObject({
+      messageId: "m500",
+    });
+    expect(lines(frames().events)).toEqual(lines(frames().events));
   });
 
   it("pins the checkpoint at the open message until it ends", () => {
@@ -442,15 +455,63 @@ describe("what the hub cannot draw", () => {
 });
 
 describe("the end of a log", () => {
-  it("says the session exited, and translation stops there", () => {
-    const state = initialTranslateState();
-    const ended = translateEnd(state, {
+  it("ends the session on the relay's exit record, which is the path the driver takes", () => {
+    const ended = translate(initialTranslateState(), {
       offset: 40,
       next: 40,
-      record: record("out", { type: "host_exit" }),
+      record: { ts: 1000, exit: { code: 0, signal: null } },
     });
 
     expect(lines(ended.events).at(-1)).toEqual({ type: "status", status: "exited" });
+    expect(ended.state.status).toBe("exited");
     expect(ended.safeOffset).toBe(40);
+  });
+
+  it("says how an agent that failed ended, rather than only that it did", () => {
+    const ended = translate(initialTranslateState(), {
+      offset: 40,
+      next: 40,
+      record: { ts: 1000, exit: { code: 2, signal: null } },
+    });
+
+    expect(lines(ended.events)).toEqual([
+      { type: "status", status: "exited" },
+      { type: "notice", level: "error", message: "the agent exited with code 2" },
+    ]);
+  });
+
+  it("stores a line on stderr once, as stderr", () => {
+    const { events } = run([
+      chunk(0, record("err", "boom: the CLI printed this\n")),
+      chunk(40, record("out", "not json either")),
+    ]);
+
+    expect(lines(events)).toEqual([
+      { type: "raw", stream: "stderr", text: "boom: the CLI printed this" },
+      { type: "raw", stream: "stdout", text: "not json either" },
+    ]);
+  });
+
+  it("reports a control the companion refused instead of ignoring it", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "mode",
+          ok: false,
+          error: "unknown permission mode: paisley",
+        }),
+      ),
+      chunk(40, record("out", { type: "response", id: "mode", ok: true, result: null })),
+    ]);
+
+    expect(lines(events)).toEqual([
+      {
+        type: "notice",
+        level: "warning",
+        message: "claude refused a control: unknown permission mode: paisley",
+      },
+    ]);
   });
 });

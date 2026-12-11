@@ -403,8 +403,11 @@ export class ClaudeHost {
       case "interrupt":
         await query.interrupt?.();
         for (const id of [...this.#pending.keys()]) this.#settlePermission(id, "cancelled");
-        this.#outstanding = 0;
-        this.#setBusy(false);
+        // The interrupted turn is accounted for by its own `result`, so nothing is zeroed here: a
+        // prompt already queued behind it (`steer` writes the interrupt and the prompt together) is a
+        // turn of its own, and reporting the session idle while it runs is the state the relay's reap
+        // and the hub's sweep must never see.
+        this.#setBusy(this.#outstanding > 0);
         return null;
       case "setModel": {
         const value = typeof params.value === "string" ? params.value : "";

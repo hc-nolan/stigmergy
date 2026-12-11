@@ -68,7 +68,11 @@ Rules carried over from v0.1, each with the test that now holds it:
   so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
 - **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
   list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
-- **The question card, for now.** The answer channel exists here — a `permission_response` may carry
-  `updatedInput`, which merges over the tool's input, and `{...input, answers}` is exactly what
-  `AskUserQuestion` expects — but the card itself is the translator slice's work, because the frame
-  the hub sends is the card's shape.
+- **A question's card is the protocol's own.** `AskUserQuestion` reaches `canUseTool` like any other
+  tool, so its card is a `question` event and its answer travels as `permission_response` with
+  `updatedInput`, which merges over the tool's input — `{...input, answers}` is exactly what the CLI
+  reads. `annotations` (a note attached to a preview selection) are not sent: this build's card has
+  no field to type one into.
+- **Nothing here is selectable yet.** A claude session's argv is the companion's, so the hub must
+  attach the installed bundle (`companion: {name, hash}`) before `relay.spawn`: that install, and the
+  build that produces the bundle, is the next slice.
