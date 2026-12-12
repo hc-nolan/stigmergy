@@ -5,6 +5,16 @@ expected to know before it touches anything. Read [docs/north-star.md](docs/nort
 product is, [docs/architecture.md](docs/architecture.md) for how it is put together, and
 [docs/decisions/](docs/decisions/) for the choices already made.
 
+**The plan is not in this repository, and your ticket carries it.** The v0.2 plan — milestones, work
+packages, the guardrails (G1–G15), what each milestone's exit is — lives with the planning docs in the
+v0.1 repository, deliberately: this repo is public and the plan names work and people it should not.
+So a session starts from **a work-package ticket**, which quotes the relevant plan text, the guardrails
+that apply, the files to touch and what "done" means. Every ticket is grouped under its milestone by
+label (`m1`…`m8`) and the milestone ticket lists its packages. If your ticket does not tell you which
+guardrails apply, that is a defect in the ticket: ask, do not guess. Do not start work from the plan's
+abstractions alone, and do not assume the plan is unchanged since the ticket was written — the plan is
+living, and the ticket is the snapshot you were given.
+
 **Core components are decided by the operator, not by an agent.** The relay, hostd, the event log,
 sessions, a harness translator, the memory graph and the client's data flow each start from a short
 written proposal — the shape, the alternatives, what it locks in — and wait for a decision. Scoped
