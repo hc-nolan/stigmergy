@@ -76,7 +76,7 @@ a request that differs in a byte.
   process inheritance with no record in the product. After this, an endpoint is per session, declared,
   and visible.
 - Because the hub sees both ends, usage can become what actually happened rather than the vendor's
-  estimate — which is what the usage-rows ticket (DEV-10) needs to stop guessing.
+  estimate — which is what the usage-rows ticket (RA-88) needs to stop guessing.
 
 ## Consequences
 
@@ -90,4 +90,4 @@ a request that differs in a byte.
   usage reporting looks like. This record commits to the shape of the arrangement, not to one tool's
   internals.
 - It gives the session header something new to be honest about — compression on or off, and which
-  endpoint — which pairs with the model-and-effort ticket (DEV-11) and the usage rows above.
+  endpoint — which pairs with the model-and-effort ticket (RA-89) and the usage rows above.
