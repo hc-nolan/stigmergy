@@ -38,6 +38,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0031](0031-a-desk-prompt-ends-with-its-turn.md)    | A desk prompt is closed by the turn that raised it                     |
 | [0032](0032-the-claude-companion-owns-the-query.md) | The claude companion owns the SDK query                                |
 | [0033](0033-a-bundle-keeps-its-build-name.md)       | A bundle keeps its build name; the hash is taken when the hub ships it |
+| [0034](0034-the-sdk-is-installed-once-per-host.md)  | The Agent SDK is installed once per host, and the probe answers for it |
 
 New records copy this shape:
 
