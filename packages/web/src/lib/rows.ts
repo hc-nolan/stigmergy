@@ -3,7 +3,7 @@
 // Two events can be one line. A message arrives as `delta`/`thinking` rows first and then as the
 // `message` they streamed into (ADR 0017), and a tool call arrives twice under one id: announced
 // with its args, then settled with its status. And two events can close a third: a `permission`
-// card is closed by the `permission-resolved` that names it, and a repeating `notice` is shown
+// or `question` card is closed by the settlement that names it, and a repeating `notice` is shown
 // once, at its newest `seq` (protocol `SessionEvent`). The fold is a pure function of the events,
 // so what a page, a live frame and a replay hold all render the same way.
 
@@ -37,7 +37,16 @@ export type Row =
       durationMs?: number;
     }
   | { key: string; type: "permission"; card: PermissionCardEvent; decision?: string }
-  | { key: string; type: "question"; count: number }
+  | {
+      key: string;
+      type: "question";
+      card: QuestionCardEvent;
+      /** The card has been settled, so its controls are gone; `decision` is the harness's word. */
+      closed: boolean;
+      decision?: string;
+      /** The last `question-result` that refused an answer: still open, and the reason said. */
+      refusal?: string;
+    }
   | { key: string; type: "desk-prompt"; kind: DeskPromptKind; title?: string; closed: boolean }
   | { key: string; type: "notice"; level: "info" | "warning" | "error"; message: string }
   | { key: string; type: "status"; status: SessionStatus; detail?: string }
@@ -48,6 +57,9 @@ export type Row =
 
 /** A card's event, as `PermissionCard.svelte` reads it. */
 export type PermissionCardEvent = Extract<SessionEvent, { type: "permission" }>;
+
+/** A questionnaire's event, as `QuestionCard.svelte` reads it. */
+export type QuestionCardEvent = Extract<SessionEvent, { type: "question" }>;
 
 type ToolEvent = Extract<SessionEvent, { type: "tool" }>;
 
@@ -64,6 +76,12 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
   const tools = new Map<string, number>();
   /** The open row of each permission card, by card id: a resolution closes the one it names. */
   const cards = new Map<string, number>();
+  /**
+   * The open row of each question card, by card id. A question can be settled two ways: the
+   * harness said so in its own word (`permission-resolved`, what every harness in this build
+   * sends for a settled card) or the protocol's own `question-closed`.
+   */
+  const questions = new Map<string, number>();
   /** The open row of each desk prompt, by id. */
   const desks = new Map<string, number>();
   /** The row shown for each repeating notice id: only the newest copy survives. */
@@ -114,13 +132,22 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
         break;
       }
       case "permission-resolved": {
+        // The newest card under an id is the one alive: a harness reuses ids, and a card this
+        // reader never saw (an older page it has not scrolled to) says nothing it could show.
         const index = cards.get(event.id);
         cards.delete(event.id);
         const held = index === undefined ? undefined : rows[index];
-        // A resolution for a card this reader never saw (an older page it has not scrolled to,
-        // or a card whose row has gone) says nothing it could show.
         if (index !== undefined && held?.type === "permission") {
           rows[index] = { ...held, decision: event.decision };
+        }
+        // A question is settled by the same word, because a harness hands a questionnaire to the
+        // same callback a permission goes through. Its card closes here rather than waiting for a
+        // `question-closed` no harness in this build sends.
+        const asked = questions.get(event.id);
+        questions.delete(event.id);
+        const question = asked === undefined ? undefined : rows[asked];
+        if (asked !== undefined && question?.type === "question") {
+          rows[asked] = { ...question, closed: true, decision: event.decision };
         }
         break;
       }
@@ -145,7 +172,34 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
         break;
       }
       case "question": {
-        rows.push({ key, type: "question", count: event.questions.length });
+        questions.set(event.id, rows.length);
+        rows.push({ key, type: "question", card: event, closed: false });
+        break;
+      }
+      case "question-closed": {
+        const index = questions.get(event.id);
+        questions.delete(event.id);
+        const held = index === undefined ? undefined : rows[index];
+        if (index !== undefined && held?.type === "question") {
+          rows[index] = { ...held, closed: true };
+        }
+        break;
+      }
+      case "question-result": {
+        const index = questions.get(event.id);
+        const held = index === undefined ? undefined : rows[index];
+        if (index === undefined || held?.type !== "question") break;
+        // A refusal leaves the card up, with the reason, so the operator can try again; an
+        // acceptance says nothing the settlement is not about to say, so a refusal it had before
+        // goes away with it. No harness in this build sends one yet — a refusal reaches the client
+        // as an `error` reply, and the page says it — but the protocol has the event, so a reader
+        // that ignored it would draw a card the agent has already refused.
+        if (event.ok) {
+          const { refusal: _refused, ...open } = held;
+          rows[index] = open;
+        } else {
+          rows[index] = { ...held, refusal: event.reason ?? "no reason given" };
+        }
         break;
       }
       case "notice": {
@@ -189,8 +243,8 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
         break;
       }
       default:
-        // `question-closed` and `question-result` close a card this build never showed a control
-        // for, so there is no row for them to change.
+        // Every other kind is a fact the transcript does not draw: a mode, a frame of the agent's
+        // own stderr, a usage report with nothing to show.
         break;
     }
   }

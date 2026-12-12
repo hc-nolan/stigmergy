@@ -28,6 +28,14 @@ command mapping and the translator from the companion's frames;
 - **A question's answer travels by index.** The hub's card carries no question text (its answers are
   keyed by question and option index), so the command sends `{answers: {q0: "o1"}}` and the
   companion — which holds the questions — rewrites it into the CLI's `{question text: label}`.
+  That field is one string per question, so a typed answer to a `multiSelect` question does not
+  survive beside the options picked: the labels win, because they are what the field is joined from.
+  A single-select question is unaffected — its typed answer replaces the option it overrides. The
+  card makes the two exclusive, so what it shows is what travels.
+- **A typed answer that looks like an index is read as one.** The field carries labels once the
+  companion has rewritten it, but the handshake on the wire is `o<index>` joined by commas, so free
+  text of exactly that shape (`o1`) reaches the agent as an option label. The card cannot tell the
+  difference for the companion, and this is a one-string protocol's cost, not a client's mistake.
 - **The translator uses the ids the frames carry** (a permission's uuid, a tool call's `toolu_…`, a
   message's `msg_…`) and mints from the record offset where none exists, which is what makes a
   reindex reproduce a transcript rather than resemble one. It adds a `mode` event for the permission

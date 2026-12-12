@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { SEED_DIR, SEED_HARNESS, SEED_HOST, SEED_TURNS, seedPrompt } from "./seed.ts";
+import { overflow, watch } from "./support.ts";
 
 // The chat client against the real hub (ADR 0010, 0014), at both widths. The transcript the
 // launcher seeds is the only fixture: everything a test reads here came through the event log, the
@@ -13,24 +14,6 @@ const CONFIG = join(homedir(), ".config", "stigmergy");
 /** A prompt this test types, which no seeded turn and no other project's test contains. */
 function typed(project: string): string {
   return `a prompt typed at ${project}`;
-}
-
-/** Everything the page complains about while a test runs, in the browser's own words. */
-function watch(page: Page): string[] {
-  const problems: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") problems.push(`console: ${message.text()}`);
-  });
-  page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
-  page.on("requestfailed", (request) => problems.push(`request: ${request.url()}`));
-  return problems;
-}
-
-/** How much wider the page is than the window it was given. Above zero is a sideways scroll. */
-function overflow(page: Page): Promise<number> {
-  return page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
 }
 
 /** The one seeded session, opened from the list and read as far as its newest page. */

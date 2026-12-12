@@ -27,12 +27,7 @@ const queued = $derived(hub.opened === undefined ? [] : hub.queue(hub.opened));
  * What a harness offers that this build has no control for. It is shown as reported, not
  * answerable — never as a control that would send a command nothing can carry out.
  */
-const UNDRIVEN: readonly Capability[] = [
-  "permissionModes",
-  "thinkingLevels",
-  "models",
-  "questions",
-];
+const UNDRIVEN: readonly Capability[] = ["permissionModes", "thinkingLevels", "models"];
 const undriven = $derived(
   UNDRIVEN.filter((capability) => session?.capabilities.includes(capability) === true),
 );

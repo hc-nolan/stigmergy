@@ -16,6 +16,9 @@
 //
 // Built-in turns, chosen by words in the prompt:
 //   (any)    "Hello world" streamed, then a result
+//   ask      an `AskUserQuestion` request that waits on the operator; the answers come back in
+//            `updatedInput` and are echoed in the turn's own words, so a caller can see which
+//            option indexes travelled
 //   ponder   thinking deltas first
 //   bash     a Bash call that waits on a permission_request; allow runs it, anything else
 //            denies it, and an interrupt cancels it
@@ -51,8 +54,12 @@ let initialized = false;
 let busy = false;
 let ids = 0;
 let permissions = 0;
-/** Permission requests waiting on the operator, by id: what to do once each is answered. */
-const pending = new Map<string, (decision: string) => void>();
+let asks = 0;
+/**
+ * Cards waiting on the operator, by id: what to do once each is answered. A question is answered by
+ * `updatedInput` as well as a decision, which is how the SDK carries a questionnaire's answers.
+ */
+const pending = new Map<string, (decision: string, updatedInput?: Json) => void>();
 
 function out(record: Json): void {
   process.stdout.write(`${JSON.stringify(record)}\n`);
@@ -111,13 +118,13 @@ function result(text: string, subtype = "success"): void {
   setBusy(false);
 }
 
-function settle(id: string, decision: string): void {
+function settle(id: string, decision: string, updatedInput?: Json): void {
   const resolve = pending.get(id);
   if (!resolve) return;
   pending.delete(id);
   // Told before the turn moves on, so a reader can drop a card nothing waits on any more.
   out({ type: "permission_settled", id, decision });
-  resolve(decision);
+  resolve(decision, updatedInput);
 }
 
 function prompt(content: unknown): void {
@@ -148,6 +155,10 @@ function prompt(content: unknown): void {
     ...(ponder ? [{ type: "thinking", thinking: "weighing it up", signature: "" }] : []),
     { type: "text", text: "Hello world" },
   ]);
+  if (text.includes("ask")) {
+    ask();
+    return;
+  }
   if (!text.includes("bash")) {
     result("Hello world");
     return;
@@ -185,6 +196,63 @@ function prompt(content: unknown): void {
     input,
     suggestions: [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow" }],
   });
+}
+
+/**
+ * An `AskUserQuestion` request: the same callback a permission goes through, so the translator has
+ * to tell the two apart by the tool's own shape (ADR 0032). It echoes the answers frame it was
+ * handed — index-keyed, `q0=o1` — because rewriting those into the question text is the real
+ * companion's work and not the fake's; a caller can see which indexes travelled.
+ */
+function ask(): void {
+  asks += 1;
+  const id = `ask-${asks}`;
+  const input = {
+    questions: [
+      {
+        question: "Which way should this go?",
+        header: "Route",
+        options: [
+          { label: "Through the hub", description: "The long way, and the one that holds." },
+          { label: "Straight down", description: "Faster, and nothing to read afterwards." },
+        ],
+      },
+      {
+        question: "What should it keep?",
+        header: "Notes",
+        multiSelect: true,
+        options: [{ label: "Nothing" }, { label: "One thing" }, { label: "Everything" }],
+      },
+      {
+        // No options at all: a question only the operator's own words can answer.
+        question: "Anything to add?",
+        header: "Extra",
+        options: [],
+      },
+    ],
+  };
+  const toolUseId = `toolu-${uuid().slice(-4)}`;
+  assistant([{ type: "tool_use", id: toolUseId, name: "AskUserQuestion", input }]);
+  pending.set(id, (decision, updatedInput) => {
+    // Cancelling sends no answers at all: the turn goes on without one, which is what a denial
+    // does to the tool at a desk too.
+    const answers = (updatedInput?.answers ?? {}) as Json;
+    const said = Object.entries(answers)
+      .map(([question, answer]) => `${question}=${String(answer)}`)
+      .join(", ");
+    const words = said === "" || decision === "cancelled" ? "Not answered." : `Answered: ${said}`;
+    sdk({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: toolUseId, content: words }],
+      },
+      parent_tool_use_id: null,
+    });
+    assistant([{ type: "text", text: words }]);
+    result(words);
+  });
+  out({ type: "permission_request", id, tool: "AskUserQuestion", input });
 }
 
 function request(frame: Json): void {
@@ -237,7 +305,11 @@ function request(frame: Json): void {
 function handle(frame: Json): void {
   if (frame.type === "prompt") prompt(frame.content);
   else if (frame.type === "permission_response") {
-    settle(String(frame.id), typeof frame.decision === "string" ? frame.decision : "deny");
+    settle(
+      String(frame.id),
+      typeof frame.decision === "string" ? frame.decision : "deny",
+      frame.updatedInput === undefined ? undefined : (frame.updatedInput as Json),
+    );
   } else if (frame.type === "request") request(frame);
 }
 

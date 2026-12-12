@@ -4,6 +4,7 @@
 import type { ClientCommand } from "@stigmergy-dev/protocol";
 import Markdown from "./Markdown.svelte";
 import PermissionCard from "./PermissionCard.svelte";
+import QuestionCard from "./QuestionCard.svelte";
 import type { Row } from "./rows.ts";
 
 let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void } = $props();
@@ -46,10 +47,13 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     onanswer={(answer) => oncommand({ type: "permission", id: row.card.id, ...answer })}
   />
 {:else if row.type === "question"}
-  <p class="row reported" data-testid="row-question">
-    The agent asked {row.count} question{row.count === 1 ? "" : "s"}. Answering needs a control
-    this build does not have: reported, not answerable.
-  </p>
+  <QuestionCard
+    card={row.card}
+    closed={row.closed}
+    decision={row.decision}
+    refusal={row.refusal}
+    onanswer={(answer) => oncommand({ type: "answer", id: row.card.id, ...answer })}
+  />
 {:else if row.type === "desk-prompt"}
   <!-- A dialog the host's own screen owns. The turn is stopped until someone answers it there, so
        the row says that rather than offering a control that could not work (G6, ADR 0031). -->
