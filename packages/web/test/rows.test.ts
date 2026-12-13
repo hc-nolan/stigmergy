@@ -90,6 +90,95 @@ describe("a permission card", () => {
   });
 });
 
+describe("a question card", () => {
+  const ASKED: SessionEvent = {
+    type: "question",
+    id: "q1",
+    questions: [
+      { question: "Which way?", header: "Route", options: [{ label: "Left" }, { label: "Right" }] },
+      { question: "Anything else?", options: [] },
+    ],
+  };
+
+  it("carries the questions it was raised with, and stays open", () => {
+    const rows = buildRows([stored(ASKED)]);
+
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (row?.type !== "question") throw new Error("a question row");
+    expect(row.closed).toBe(false);
+    expect(row.decision).toBeUndefined();
+    expect(row.refusal).toBeUndefined();
+    // Every question, in the order the card carried them: an answer is keyed by that index.
+    expect(row.card.questions.map((question) => question.question)).toEqual([
+      "Which way?",
+      "Anything else?",
+    ]);
+  });
+
+  it("closes on the resolution a harness sends, because a questionnaire settles like a permission", () => {
+    const rows = buildRows([
+      stored(ASKED),
+      stored({ type: "permission-resolved", id: "q1", decision: "allow" }),
+    ]);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "question", closed: true, decision: "allow" });
+  });
+
+  it("closes on `question-closed`, which carries no verdict at all", () => {
+    const rows = buildRows([stored(ASKED), stored({ type: "question-closed", id: "q1" })]);
+
+    const row = rows[0];
+    if (row?.type !== "question") throw new Error("a question row");
+    expect(row.closed).toBe(true);
+    // Closed without a word about what was answered, which the card has to say honestly.
+    expect(row.decision).toBeUndefined();
+  });
+
+  it("reopens with the reason when an answer is refused", () => {
+    const refused = buildRows([
+      stored(ASKED),
+      stored({ type: "question-result", id: "q1", ok: false, reason: "a shape it will not take" }),
+    ]);
+    expect(refused[0]).toMatchObject({
+      type: "question",
+      closed: false,
+      refusal: "a shape it will not take",
+    });
+
+    // A refusal with no words still says it was refused, rather than reopening silently.
+    const quiet = buildRows([
+      stored(ASKED),
+      stored({ type: "question-result", id: "q1", ok: false }),
+    ]);
+    expect(quiet[0]).toMatchObject({ type: "question", refusal: "no reason given" });
+  });
+
+  it("is still open after an accepted answer, until the harness settles it", () => {
+    const rows = buildRows([
+      stored(ASKED),
+      stored({ type: "question-result", id: "q1", ok: true }),
+    ]);
+
+    // `ok` says the hub took the command; the agent has not answered the question yet (ADR 0010).
+    expect(rows[0]).toMatchObject({ type: "question", closed: false });
+  });
+
+  it("resolves the newest card when a harness reuses an id", () => {
+    const rows = buildRows([
+      stored(ASKED),
+      stored({ type: "permission-resolved", id: "q1", decision: "allow" }),
+      stored(ASKED),
+    ]);
+
+    expect(rows.map((row) => (row.type === "question" ? row.closed : undefined))).toEqual([
+      true,
+      false,
+    ]);
+  });
+});
+
 describe("a notice that may be sent again", () => {
   it("is shown once, at its newest copy", () => {
     const rows = buildRows([

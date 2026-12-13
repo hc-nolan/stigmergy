@@ -74,6 +74,47 @@ describe("the fake claude companion", () => {
     await agent.end();
   });
 
+  it("holds a questionnaire on the same callback, and echoes the answers it was handed", async () => {
+    const iso = useIsolation();
+    const agent = claude(iso.env);
+    agent.send({ type: "prompt", content: "ask me something" });
+    const [request] = (await agent.until(isType("permission_request"))).filter(
+      isType("permission_request"),
+    );
+    // A questionnaire is a permission request carrying the tool's own input: the translator tells
+    // the two apart by that shape, not by a second record type (ADR 0032).
+    expect(request).toMatchObject({
+      tool: "AskUserQuestion",
+      input: {
+        questions: [
+          { header: "Route" },
+          { header: "Notes", multiSelect: true },
+          { header: "Extra", options: [] },
+        ],
+      },
+    });
+
+    const answers = { q0: "o1", q1: "o0,o2", q2: "a note" };
+    agent.send({
+      type: "permission_response",
+      id: request?.id,
+      decision: "allow",
+      updatedInput: { answers },
+    });
+    const rest = await agent.until(isType("agent_settled"));
+    expect(Driver.types(rest)).toEqual([
+      "permission_settled",
+      "user",
+      "assistant",
+      "result/success",
+      "agent_settled",
+    ]);
+    expect(rest[1]).toMatchObject({
+      message: { content: [{ content: "Answered: q0=o1, q1=o0,o2, q2=a note" }] },
+    });
+    await agent.end();
+  });
+
   it("denies anything but allow, and an interrupt cancels a waiting request", async () => {
     const iso = useIsolation();
     const agent = claude(iso.env);

@@ -776,7 +776,10 @@ describe("answering a card", () => {
     // that this session does not have. That is the difference the log read makes.
     expect(wire.of("error").find((frame) => frame.id === 2)?.error.code).not.toBe("not-found");
 
-    // And one it never raised is still refused, read back or not.
+    // And one it never raised is still refused, read back or not. For a question this stops at the
+    // capability now: pi carries no questionnaire (ADR 0036), so the hub refuses the command before
+    // the card set is ever consulted. The set itself is still read back — a claude session's
+    // settled question is refused `not-found`, which is the same read (ADR 0030).
     wire.send({
       type: "command",
       id: 3,
@@ -784,7 +787,7 @@ describe("answering a card", () => {
       command: { type: "answer", id: "q-invented", answers: [] },
     });
     await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 3));
-    expect(wire.of("error").find((frame) => frame.id === 3)?.error.code).toBe("not-found");
+    expect(wire.of("error").find((frame) => frame.id === 3)?.error.code).toBe("unsupported");
   });
 
   it("refuses an answer for the wrong kind of card", async () => {
@@ -1263,6 +1266,134 @@ describe("a harness with a companion", () => {
       ),
     );
     expect(getSession(opened.db, sessionId)?.harness).toBe("claude");
+  }, 30_000);
+
+  it("answers a question the agent asked, and the turn goes on", async () => {
+    // A questionnaire is the one card whose answer is not a verdict: the hub holds the card, the
+    // client sends index-keyed answers, and the harness turns them into the frame the agent reads
+    // (ADR 0030, 0032). Nothing here is the browser — the round trip is the command and the event.
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    // "ask" is the fake companion's questionnaire turn: it stops on an `AskUserQuestion` card.
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId,
+      command: { type: "prompt", text: "ask me something" },
+    });
+    await untilEvent(wire, (event) => event.type === "question");
+    const asked = wire
+      .of("event")
+      .map((frame) => frame.event)
+      .find((event) => event.type === "question");
+    if (asked?.type !== "question") throw new Error("a question event");
+    // A single-select, a multi-select and one with no options at all: the three shapes a card has to
+    // answer, and the third is why every question takes typed words.
+    expect(asked.questions).toHaveLength(3);
+
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId,
+      command: {
+        type: "answer",
+        id: asked.id,
+        answers: [
+          { questionIndex: 0, optionIndexes: [1] },
+          { questionIndex: 1, optionIndexes: [0, 2] },
+          { questionIndex: 2, text: "a note" },
+        ],
+      },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 4));
+
+    // The answers came back through the companion as its index-keyed handshake (`q0`/`o1`), and the
+    // turn finished instead of stalling on the card.
+    await untilEvent(
+      wire,
+      (event) => event.type === "message" && event.text.startsWith("Answered:"),
+    );
+    const answered = wire
+      .of("event")
+      .map((frame) => frame.event)
+      .find((event) => event.type === "message" && event.text.startsWith("Answered:"));
+    expect(answered?.type === "message" ? answered.text : "").toBe(
+      "Answered: q0=o1, q1=o0,o2, q2=a note",
+    );
+
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
+      ),
+    );
+    // A settled card is no longer a card: a second answer is refused (ADR 0030).
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId,
+      command: {
+        type: "answer",
+        id: asked.id,
+        answers: [{ questionIndex: 0, optionIndexes: [0] }],
+      },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 5));
+    expect(wire.of("error").find((frame) => frame.id === 5)?.error.code).toBe("not-found");
+
+    // Declining is the other answer a card takes: a denial in words, and the turn goes on without
+    // one rather than waiting for a questionnaire nobody will fill in.
+    wire.send({
+      type: "command",
+      id: 6,
+      sessionId,
+      command: { type: "prompt", text: "ask me again" },
+    });
+    // The second questionnaire is a card of its own, not the one already settled.
+    await untilEvent(wire, (event) => event.type === "question" && event.id !== asked.id);
+    const second = wire
+      .of("event")
+      .map((frame) => frame.event)
+      .find((event) => event.type === "question" && event.id !== asked.id);
+    if (second?.type !== "question") throw new Error("a second question event");
+    wire.send({
+      type: "command",
+      id: 7,
+      sessionId,
+      command: { type: "answer", id: second.id, cancel: true },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 7));
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" &&
+          frame.event.type === "message" &&
+          frame.event.text === "Not answered.",
+      ),
+    );
+    // And it settles as a denial, which is the word the client draws for it.
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" &&
+          frame.event.type === "permission-resolved" &&
+          frame.event.id === second.id &&
+          frame.event.decision === "deny",
+      ),
+    );
   }, 30_000);
 
   it("installs it once for a second session, because a hash is immutable", async () => {

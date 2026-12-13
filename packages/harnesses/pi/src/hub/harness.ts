@@ -24,7 +24,6 @@ export const PI_CAPABILITIES: readonly Capability[] = [
   "abort",
   "permissions",
   "permissionModes",
-  "questions",
   "models",
   "thinkingLevels",
   "fork",
@@ -132,8 +131,10 @@ export const piHarness: Harness = {
         // either way, so the refusal is visible rather than assumed.
         return [{ frame: { type: "set_permission_mode", mode: cmd.mode } }];
       default:
-        // `answer` needs a questionnaire channel this build has none of; `input`/`key`/`resize`
-        // are a terminal's; the queue commands are the hub's own. Reported, not answerable.
+        // `answer` needs a questionnaire channel this build has none of: pi has no built-in
+        // questionnaire, and the extension that publishes one is not ported (ADR 0036).
+        // `input`/`key`/`resize` are a terminal's; the queue commands are the hub's own.
+        // Reported, not answerable.
         return { unsupported: true };
     }
   },
