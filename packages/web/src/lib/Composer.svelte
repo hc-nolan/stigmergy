@@ -2,7 +2,6 @@
 // The one control every session has: a prompt. `ok` means the hub took it, not that the agent
 // replied (ADR 0010) — the answer arrives in the transcript, which is the only place to look.
 import type { Capability } from "@stigmergy-dev/protocol";
-import { composerActions } from "./composer.ts";
 
 let {
   onsend,
@@ -19,8 +18,12 @@ let {
 } = $props();
 
 // While a turn is in flight the hub holds what is typed until it ends (ADR 0029), so the box says
-// so rather than looking like it dropped the words; the second button interrupts instead.
-const actions = $derived(composerActions(busy, capabilities));
+// so rather than looking like it dropped the words; the second button interrupts instead. The
+// interrupt needs a turn to interrupt and the harness's `steer`, and the capability list is the
+// only thing that decides it.
+const canSteer = $derived(busy && capabilities.includes("steer"));
+const submitLabel = $derived(busy ? "Queue" : "Send");
+const hint = $derived(busy ? "Message the agent — it waits for this turn to end" : "Message the agent");
 
 let text = $state("");
 let sending = $state(false);
@@ -37,7 +40,7 @@ async function send(): Promise<void> {
 /** The same words, sent now: the turn in flight is interrupted and this goes in after it. */
 async function steer(): Promise<void> {
   const prompt = text.trim();
-  if (prompt === "" || sending || !actions.steer) return;
+  if (prompt === "" || sending || !canSteer) return;
   sending = true;
   if (await onsteer(prompt)) text = "";
   sending = false;
@@ -67,15 +70,15 @@ function onkeydown(event: KeyboardEvent): void {
   <textarea
     aria-label="Message the agent"
     data-testid="composer"
-    placeholder={actions.hint}
+    placeholder={hint}
     rows="2"
     bind:value={text}
     {onkeydown}
   ></textarea>
   <button type="submit" data-testid="send" disabled={disabled || sending || text.trim() === ""}>
-    {actions.submitLabel}
+    {submitLabel}
   </button>
-  {#if actions.steer}
+  {#if canSteer}
     <button
       type="button"
       data-testid="composer-steer"
