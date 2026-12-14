@@ -30,6 +30,9 @@ let {
 } = $props();
 
 const installed = $derived(harnesses.filter((harness) => harness.installed));
+/** What the harness the form is on says it can do: the model picker is its `models` capability's. */
+const chosen = $derived(harnesses.find((item) => item.name === harness));
+const offersModels = $derived(chosen?.capabilities.includes("models") === true);
 
 let showForm = $state(false);
 let harness = $state<HarnessName>("");
@@ -46,7 +49,7 @@ let problem = $state<string | undefined>(undefined);
  */
 $effect(() => {
   const wanted = harness;
-  if (!showForm || wanted === "") return;
+  if (!showForm || wanted === "" || !offersModels) return;
   model = "";
   models = [];
   void onmodels(wanted).then(
@@ -117,21 +120,23 @@ async function submit(): Promise<void> {
           bind:value={cwd}
         />
       </label>
-      {#if models.length > 0}
-        <label>
-          Model
-          <select data-testid="spawn-model" bind:value={model}>
-            <option value="">The harness's own default</option>
-            {#each models as item (item.value)}
-              <option value={item.value}>{item.label}</option>
-            {/each}
-          </select>
-        </label>
-      {:else}
-        <p class="default" data-testid="spawn-model-default">
-          No model list yet for this harness: the session starts on its own default, and the list
-          appears once one has run.
-        </p>
+      {#if offersModels}
+        {#if models.length > 0}
+          <label>
+            Model
+            <select data-testid="spawn-model" bind:value={model}>
+              <option value="">The harness's own default</option>
+              {#each models as item (item.value)}
+                <option value={item.value}>{item.label}</option>
+              {/each}
+            </select>
+          </label>
+        {:else}
+          <p class="default" data-testid="spawn-model-default">
+            No model list yet for this harness: the session starts on its own default, and the list
+            appears once one has run.
+          </p>
+        {/if}
       {/if}
       {#if problem !== undefined}
         <p class="problem" data-testid="spawn-problem">{problem}</p>

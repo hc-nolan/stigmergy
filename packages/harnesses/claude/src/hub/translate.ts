@@ -70,9 +70,15 @@ export interface TranslateState {
   unbridged?: readonly string[];
   /**
    * The model the hub asked for, held until the SDK's reply says it took it. The reply carries no
-   * value, and the session reports its model at `init`, which does not come round again.
+   * value, and the session reports its model at `init`.
    */
   requestedModel?: string;
+  /**
+   * The model this translator last reported. The CLI names the wire id while an ask names the alias,
+   * so without this a session would report a "change" every time the two meet — and each one costs
+   * the hub a discovery round trip.
+   */
+  model?: string;
 }
 
 export function initialTranslateState(): TranslateState {
@@ -144,6 +150,7 @@ function draftOf(state: TranslateState, next: number): Draft {
     limits: { ...state.limits },
     unbridged: [...(state.unbridged ?? [])],
     ...(state.requestedModel === undefined ? {} : { requestedModel: state.requestedModel }),
+    ...(state.model === undefined ? {} : { model: state.model }),
     live: {},
     safeOffset: next,
   };
@@ -161,6 +168,7 @@ function finish(draft: Draft): Translation {
       ...(Object.keys(draft.limits).length === 0 ? {} : { limits: draft.limits }),
       ...(draft.unbridged.length === 0 ? {} : { unbridged: draft.unbridged }),
       ...(draft.requestedModel === undefined ? {} : { requestedModel: draft.requestedModel }),
+      ...(draft.model === undefined ? {} : { model: draft.model }),
     },
     events: draft.events,
     ...(Object.keys(draft.live).length === 0 ? {} : { live: draft.live }),
@@ -185,6 +193,7 @@ interface Draft {
   limits: Record<string, LimitWindow>;
   unbridged: string[];
   requestedModel?: string | undefined;
+  model?: string | undefined;
   live: LivePatch;
 }
 
@@ -199,9 +208,16 @@ function onReply(draft: Draft, record: Json): void {
     return;
   }
   if (record.id === MODEL_REQUEST) {
-    if (draft.requestedModel !== undefined) draft.live.model = draft.requestedModel;
+    if (draft.requestedModel !== undefined) reportModel(draft, draft.requestedModel);
     draft.requestedModel = undefined;
   }
+}
+
+/** Say what the session is on, once: a repeat of the same model is not news (see `model`). */
+function reportModel(draft: Draft, model: string): void {
+  if (draft.model === model) return;
+  draft.model = model;
+  draft.live.model = model;
 }
 
 /**
@@ -419,7 +435,7 @@ function onSystem(draft: Draft, record: Json, ts: number, offset: number): void 
   // The model the CLI resolved: a spawn asks for an alias the org may redirect, so this is the only
   // statement about what a session is really running.
   const model = str(record.model);
-  if (model !== undefined) draft.live.model = model;
+  if (model !== undefined) reportModel(draft, model);
   // The CLI reports the mode it really started in (an org policy or a resume can differ from what
   // was asked), and a later status record reports a change made behind the client's back (ADR 0032).
   const mode = str(record.permissionMode);

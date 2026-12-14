@@ -90,3 +90,32 @@ describe("starting a session", () => {
     await waitFor(() => expect(onspawn).toHaveBeenCalledWith("pi", "/work", undefined));
   });
 });
+
+describe("a harness that claims no models", () => {
+  it("gets no model control at all, whichever lists this hub happens to hold", async () => {
+    // The control is the capability's, never what a harness once answered (G9): a harness whose
+    // `models` is absent must not be offered a field a spawn would forward to something that cannot
+    // take it.
+    const onspawn = vi.fn<(harness: string, cwd: string, model?: string) => Promise<void>>(
+      async () => {},
+    );
+    const onmodels = vi.fn<(harness: string) => Promise<ModelInfo[]>>(async () => MODELS);
+    render(SessionList, {
+      props: {
+        sessions: [],
+        opened: undefined,
+        onopen: () => {},
+        harnesses: [{ name: "pty", capabilities: [], installed: true }],
+        onspawn,
+        onmodels,
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId("new-session"));
+    await fireEvent.change(screen.getByTestId("harness-picker"), { target: { value: "pty" } });
+
+    expect(screen.queryByTestId("spawn-model")).toBeNull();
+    expect(screen.queryByTestId("spawn-model-default")).toBeNull();
+    expect(onmodels).not.toHaveBeenCalled();
+  });
+});

@@ -401,3 +401,36 @@ describe("what the agent says about itself", () => {
     });
   });
 });
+
+describe("a live patch while the checkpoint is pinned", () => {
+  it("delivers it without a commit, so an open dialog does not swallow it", async () => {
+    // A desk prompt pins the checkpoint at the frame it started on, and nothing is stored past it
+    // until the turn ends. The hub asks a session what it offers precisely when the operator opens
+    // it, which can be mid-turn — so a patch that rode no event would be dropped for good if the
+    // pinned path returned early (ADR 0038).
+    const opened = await spawn({
+      start: [
+        {
+          emit: {
+            type: "extension_ui_request",
+            id: "ui-desk",
+            method: "user_editor",
+            title: "Edit on the host's screen",
+          },
+        },
+      ],
+    });
+    const commits = new Commits();
+    const driver = drive(opened, commits.onCommit);
+    await commits.until((events) => kinds(events, "desk-prompt").length > 0);
+    const pinned = driver.committedOffset;
+
+    await input(opened, { type: "get_available_models", id: "models" });
+    await waitUntil(() => commits.lives.length > 0);
+
+    expect(commits.lives[0]?.models).toHaveLength(2);
+    // Nothing was stored for the answer, and the checkpoint did not move.
+    expect(commits.events).toHaveLength(1);
+    expect(driver.committedOffset).toBe(pinned);
+  });
+});

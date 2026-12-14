@@ -112,6 +112,17 @@ export function sessionInfoOf(session: SessionRecord, harness: Harness | undefin
   };
 }
 
+/**
+ * What one session's agent says it offers, as this hub holds it: the lists, and which model's they
+ * are. Live state, in memory only, because the frames that produced it are in the raw log (ADR 0038).
+ */
+interface SessionOptions {
+  models: ModelInfo[];
+  thinkingLevels: string[];
+  /** The model whose levels these are, when the agent has said. Absent: it has not. */
+  model?: string;
+}
+
 /** How long a mode switch outranks what the agent reports, in ms (ADR 0032). */
 const MODE_REQUEST_MS = 30_000;
 
@@ -250,9 +261,11 @@ class Hub implements HubServer {
    * thinking levels this model has. Live state, held in memory and rewritten whole, because the
    * frames that produce it are in the raw log and a hub that attaches asks again (ADR 0037).
    */
-  readonly #options = new Map<SessionId, { models: ModelInfo[]; thinkingLevels: string[] }>();
+  readonly #options = new Map<SessionId, SessionOptions>();
   /** Sessions a discovery is on its way down to, so one attach sends the questions once. */
   readonly #discovering = new Set<SessionId>();
+  /** Sessions that asked to be discovered again while one was in flight. */
+  readonly #discoverAgain = new Set<SessionId>();
   /** The installed harnesses the client may spawn, from that inventory. */
   #harnessList: HarnessInfo[] = [];
   /**
@@ -996,7 +1009,8 @@ class Hub implements HubServer {
   /**
    * What the agent said about itself, applied to the row and broadcast. A model that changed is
    * asked about again, because the thinking levels belong to it: a level list from the old model
-   * would be a control that offers settings this session cannot take.
+   * would be a control that offers settings this session cannot take, so it is dropped rather than
+   * kept until an answer that may never come — pi says nothing when a model has no levels at all.
    */
   #applyLive(sessionId: SessionId, live: LivePatch): void {
     const session = getSession(this.#db, sessionId);
@@ -1007,19 +1021,29 @@ class Hub implements HubServer {
       setSessionModel(this.#db, sessionId, model, level);
       this.#broadcastSession(sessionId);
     }
-    if (live.models !== undefined || live.thinkingLevels !== undefined) {
-      const held = this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
-      const next = {
-        models: live.models === undefined ? held.models : [...live.models],
-        thinkingLevels:
-          live.thinkingLevels === undefined ? held.thinkingLevels : [...live.thinkingLevels],
-      };
-      this.#options.set(sessionId, next);
-      // The sheet reads this harness's list before there is a session to ask, so what a live one
-      // reports is also what the next spawn offers (ADR 0037).
-      if (next.models.length > 0) rememberModels(this.#db, session.harness, next.models);
-      this.#broadcastOptions(sessionId);
-    }
+    const answered = live.models !== undefined || live.thinkingLevels !== undefined;
+    if (!answered && model === undefined) return;
+    const held = this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
+    // The lists belong to the model the agent answered on, so a change of model makes the levels
+    // this hub holds a statement about a model the session is no longer on.
+    const stale = model !== undefined && held.model !== undefined && held.model !== model;
+    const about = live.model ?? model ?? held.model ?? session.model;
+    const next: SessionOptions = {
+      models: live.models === undefined ? held.models : [...live.models],
+      thinkingLevels:
+        live.thinkingLevels !== undefined
+          ? [...live.thinkingLevels]
+          : stale
+            ? []
+            : held.thinkingLevels,
+      ...(about === undefined ? {} : { model: about }),
+    };
+    this.#options.set(sessionId, next);
+    if (!answered && !stale) return;
+    // The sheet reads this harness's list before there is a session to ask, so what a live one
+    // reports is also what the next spawn offers (ADR 0037).
+    if (next.models.length > 0) rememberModels(this.#db, session.harness, next.models);
+    this.#broadcastOptions(sessionId);
     if (model !== undefined) void this.#discover(sessionId);
   }
 
@@ -1027,9 +1051,15 @@ class Hub implements HubServer {
    * Ask a live session what it offers: its models, and the levels this model has. Sent when a client
    * attaches to a session the hub holds no list for, and again when the model changes. A harness
    * with no channel for it is not asked, and its lists simply stay empty (reported, not invented).
+   *
+   * A second ask while one is in flight is not dropped: the model-change one exists because the held
+   * lists are known wrong, so it is remembered and sent when the first finishes.
    */
   async #discover(sessionId: SessionId): Promise<void> {
-    if (this.#discovering.has(sessionId)) return;
+    if (this.#discovering.has(sessionId)) {
+      this.#discoverAgain.add(sessionId);
+      return;
+    }
     const session = getSession(this.#db, sessionId);
     if (session === undefined) return;
     const harness = this.#registry.get(session.harness);
@@ -1044,6 +1074,7 @@ class Hub implements HubServer {
       // A relay that is gone says so in the transcript; there is nothing to answer on this path.
     } finally {
       this.#discovering.delete(sessionId);
+      if (this.#discoverAgain.delete(sessionId)) void this.#discover(sessionId);
     }
   }
 

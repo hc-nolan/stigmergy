@@ -740,3 +740,14 @@ describe("what claude says it is", () => {
     expect(live(refused.lives).model).toBeUndefined();
   });
 });
+
+describe("a model reported twice", () => {
+  it("is news once: a repeat does not re-announce itself and cost the hub a round trip", () => {
+    const { lives } = run([
+      chunk(0, record("out", { type: "system", subtype: "init", model: "claude-opus-5-5" })),
+      chunk(40, record("out", { type: "system", subtype: "status", model: "claude-opus-5-5" })),
+    ]);
+
+    expect(lives).toEqual([{ model: "claude-opus-5-5" }]);
+  });
+});

@@ -166,7 +166,16 @@ export class Driver {
     // carry events while the offset holds — a message streaming — and those are committed against
     // the checkpoint the message started at, so a resume replaces them (ADR 0027).
     const produced = translation.events.length > 0 || (translation.coalesce?.length ?? 0) > 0;
-    if (!produced && translation.safeOffset <= this.#committed) return;
+    if (!produced && translation.safeOffset <= this.#committed) {
+      // Nothing stored and nowhere to move the checkpoint, because an open message or desk prompt
+      // pins it. What the frames said about the session itself is still true right now, and it is
+      // the hub's own attach that asks for it mid-turn, so a patch is delivered without a commit:
+      // the next replay derives the same patch from the same frames (ADR 0038).
+      if (translation.live !== undefined) {
+        this.#onCommit?.(this.sessionId, [], translation.live);
+      }
+      return;
+    }
     if (translation.safeOffset < this.#committed) {
       throw new Error(
         `the ${this.sessionId} translator moved its checkpoint backwards: ${translation.safeOffset} < ${this.#committed}`,

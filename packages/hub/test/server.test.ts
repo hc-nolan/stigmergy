@@ -1663,6 +1663,36 @@ describe("the model and the thinking level", () => {
     });
   }, 30_000);
 
+  it("drops the old model's levels when the model changes", async () => {
+    // Levels belong to the model. The fake offers three on its first model and none on the second,
+    // and a level list left over from the first would be a control offering settings the session
+    // cannot take — and a refusal check waving them through (ADR 0038).
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.thinkingLevels.length > 0),
+    );
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "model", value: "fake/other-model" },
+    });
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.model === "fake/other-model",
+      ),
+    );
+    // The re-ask runs after the switch, so wait for the answers to have landed: the levels stay
+    // empty, because this model has none and an empty answer never erases a list.
+    await untilTrue(() => asked(opened).filter((type) => type === "get_state").length >= 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(wire.of("options").at(-1)?.thinkingLevels).toEqual([]);
+  }, 30_000);
+
   it("refuses a level this model does not offer, rather than letting the agent clamp it", async () => {
     const opened = await open();
     const wire = await following(opened.hub, opened.session.id);
