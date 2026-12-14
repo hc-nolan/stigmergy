@@ -71,9 +71,13 @@ test("opens the session on its newest page", async ({ page }) => {
 
   // The controls are the ones this session's capabilities name: the abort it can do, the model and
   // thinking level the agent listed, and a line saying so for the capabilities this build has no
-  // control for instead of a button that could not work.
+  // control for instead of a button that could not work. The line is derived from the capability
+  // list (STIG-97), so it has to leave out the ones that do have a control beside it.
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
-  await expect(page.getByTestId("reported-not-answerable")).toContainText("permissionModes");
+  const reported = page.getByTestId("reported-not-answerable");
+  await expect(reported).toContainText("permissionModes");
+  await expect(reported).not.toContainText("models");
+  await expect(reported).not.toContainText("abort");
 });
 
 test("fills the model and level pickers from what the agent reported", async ({ page }) => {

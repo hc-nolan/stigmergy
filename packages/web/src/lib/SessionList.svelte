@@ -10,6 +10,7 @@ import type {
   SessionId,
   SessionInfo,
 } from "@stigmergy-dev/protocol";
+import { drives } from "./controls.ts";
 import { hint, showsUnread } from "./sessions.ts";
 
 let {
@@ -32,7 +33,7 @@ let {
 const installed = $derived(harnesses.filter((harness) => harness.installed));
 /** What the harness the form is on says it can do: the model picker is its `models` capability's. */
 const chosen = $derived(harnesses.find((item) => item.name === harness));
-const offersModels = $derived(chosen?.capabilities.includes("models") === true);
+const offersModels = $derived(chosen !== undefined && drives(chosen.capabilities, "models"));
 
 let showForm = $state(false);
 let harness = $state<HarnessName>("");

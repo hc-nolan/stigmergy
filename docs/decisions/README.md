@@ -43,6 +43,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0036](0036-pis-questions-wait-for-the-extension.md) | Pi's `questions` waits for the extension channel                       |
 | [0037](0037-a-usage-row-is-priced-by-its-turn.md)    | A usage row is priced by its own turn, and called an estimate          |
 | [0038](0038-the-model-and-its-levels.md)             | The model and its levels are live state, asked of the agent            |
+| [0039](0039-one-account-of-capabilities.md)          | One account of which capability has a control, and what reports itself |
 
 New records copy this shape:
 

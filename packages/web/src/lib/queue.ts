@@ -3,6 +3,7 @@
 // same three controls its capabilities earn it. Kept out of the component so a test can hold the rule.
 
 import type { Capability, QueuedMessage } from "@stigmergy-dev/protocol";
+import { drives } from "./controls.ts";
 
 /** What the queue offers for a given capability list. */
 export interface QueueActions {
@@ -14,7 +15,7 @@ export interface QueueActions {
 }
 
 export function queueActions(capabilities: readonly Capability[]): QueueActions {
-  return { steer: capabilities.includes("steer") };
+  return { steer: drives(capabilities, "steer") };
 }
 
 /** The line above the rows: how much is waiting, in words rather than a bare number. */

@@ -1,12 +1,14 @@
 <script lang="ts">
 // The one page. It holds the client, and it lays the session list and the open session out for a
 // phone first: one pane at a time, and both panes from a desk's width up.
-import type { Capability, ClientCommand, HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
+import type { ClientCommand, HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
 import Composer from "../lib/Composer.svelte";
+import { drives } from "../lib/controls.ts";
 import { HubClient } from "../lib/hub.svelte.ts";
 import Options from "../lib/Options.svelte";
 import Queue from "../lib/Queue.svelte";
+import Reported from "../lib/Reported.svelte";
 import { buildRows } from "../lib/rows.ts";
 import SessionList from "../lib/SessionList.svelte";
 import Transcript from "../lib/Transcript.svelte";
@@ -25,15 +27,6 @@ const rows = $derived(transcript === undefined ? [] : buildRows(transcript.event
 const queued = $derived(hub.opened === undefined ? [] : hub.queue(hub.opened));
 /** What the agent says it offers, for the pickers: empty until it has said, which is shown. */
 const options = $derived(hub.options(hub.opened));
-
-/**
- * What a harness offers that this build has no control for. It is shown as reported, not
- * answerable — never as a control that would send a command nothing can carry out.
- */
-const UNDRIVEN: readonly Capability[] = ["permissionModes"];
-const undriven = $derived(
-  UNDRIVEN.filter((capability) => session?.capabilities.includes(capability) === true),
-);
 
 async function command(given: ClientCommand): Promise<void> {
   const sessionId = hub.opened;
@@ -117,7 +110,7 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
             <span data-testid="session-status">{session.busy ? "working" : session.status}</span>
           </p>
         </div>
-        {#if session.capabilities.includes("abort")}
+        {#if drives(session.capabilities, "abort")}
           <button type="button" onclick={() => void command({ type: "abort" })}>Abort</button>
         {/if}
       </header>
@@ -130,12 +123,7 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
         onthinking={(level) => void command({ type: "thinking", level })}
       />
 
-      {#if undriven.length > 0}
-        <p class="reported" data-testid="reported-not-answerable">
-          {undriven.join(", ")}: this build has no control for these, so they are reported, not
-          answerable.
-        </p>
-      {/if}
+      <Reported capabilities={session.capabilities} />
 
       {#if hub.problem !== undefined}
         <p class="problem" data-testid="problem">{hub.problem}</p>
@@ -294,18 +282,13 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
     overflow-wrap: anywhere;
   }
 
-  .reported,
   .problem {
     margin: 0;
     padding: 0.4rem 0.75rem;
     font-size: 0.8rem;
-    color: var(--quiet);
+    color: var(--error);
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
-  }
-
-  .problem {
-    color: var(--error);
   }
 
   button {

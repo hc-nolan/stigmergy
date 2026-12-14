@@ -2,6 +2,7 @@
 // The one control every session has: a prompt. `ok` means the hub took it, not that the agent
 // replied (ADR 0010) — the answer arrives in the transcript, which is the only place to look.
 import type { Capability } from "@stigmergy-dev/protocol";
+import { drives } from "./controls.ts";
 
 let {
   onsend,
@@ -19,9 +20,9 @@ let {
 
 // While a turn is in flight the hub holds what is typed until it ends (ADR 0029), so the box says
 // so rather than looking like it dropped the words; the second button interrupts instead. The
-// interrupt needs a turn to interrupt and the harness's `steer`, and the capability list is the
-// only thing that decides it.
-const canSteer = $derived(busy && capabilities.includes("steer"));
+// interrupt needs a turn to interrupt and the harness's `steer`, and controls.ts is the only thing
+// that decides which capabilities this build has a control for.
+const canSteer = $derived(busy && drives(capabilities, "steer"));
 const submitLabel = $derived(busy ? "Queue" : "Send");
 const hint = $derived(busy ? "Message the agent — it waits for this turn to end" : "Message the agent");
 
