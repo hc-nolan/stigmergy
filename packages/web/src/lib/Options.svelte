@@ -7,6 +7,7 @@
 // would be a menu that opens on nothing (ADR 0037). The same for `thinkingLevels`, which are per
 // model, so a model change empties them until the agent answers again.
 import type { ModelInfo, SessionInfo } from "@stigmergy-dev/protocol";
+import { drives } from "./controls.ts";
 
 let {
   session,
@@ -22,8 +23,8 @@ let {
   onthinking: (level: string) => void;
 } = $props();
 
-const offersModels = $derived(session.capabilities.includes("models"));
-const offersLevels = $derived(session.capabilities.includes("thinkingLevels"));
+const offersModels = $derived(drives(session.capabilities, "models"));
+const offersLevels = $derived(drives(session.capabilities, "thinkingLevels"));
 
 /**
  * The entry the session is on. A harness may offer an alias and report the wire id behind
