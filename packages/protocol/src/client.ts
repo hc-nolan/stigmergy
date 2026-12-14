@@ -4,7 +4,7 @@ import type { Capability } from "./capability.ts";
 import type { StoredEvent } from "./events.ts";
 import type { HarnessName, SessionInfo } from "./session.ts";
 import type { SessionId } from "./session-id.ts";
-import type { ImageAttachment, QuestionAnswer, QueuedMessage } from "./shapes.ts";
+import type { ImageAttachment, ModelInfo, QuestionAnswer, QueuedMessage } from "./shapes.ts";
 
 /** What a client asks a session to do. */
 export type ClientCommand =
@@ -25,6 +25,10 @@ export type ClientCommand =
   | { type: "answer"; id: string; answers?: QuestionAnswer[]; cancel?: boolean }
   /** Switch permission mode mid-session, to a value from the harness's own list. */
   | { type: "mode"; mode: string }
+  /** Switch model mid-session, to a `value` from the harness's own list. */
+  | { type: "model"; value: string }
+  /** Switch reasoning level, to one the harness reported this session's model offers. */
+  | { type: "thinking"; level: string }
   | { type: "input"; text: string }
   | { type: "key"; key: string }
   /** Terminal only: the client's grid changed size. */
@@ -100,6 +104,12 @@ export type ClientMessage =
    */
   | { type: "follow"; id: number; sessionId: SessionId; after: number }
   | { type: "unfollow"; id: number; sessionId: SessionId }
+  /**
+   * The models a harness offers, for the new-session sheet — which opens before there is a session
+   * to ask. Answered with what that harness last reported, so it can be empty: a harness nothing
+   * has run yet is offered on its own default, which is the one it would have run anyway.
+   */
+  | { type: "models"; id: number; harness: HarnessName }
   /** Start a new session. M1 carries the harness and a cwd; the rest is accepted but may be refused. */
   | {
       type: "spawn";
@@ -129,6 +139,7 @@ export type ClientReply =
   | { type: "ok"; id: number }
   | { type: "page"; id: number; page: EventPage }
   | { type: "spawned"; id: number; sessionId: SessionId }
+  | { type: "models"; id: number; items: ModelInfo[] }
   | { type: "error"; id: number; error: ClientError };
 
 /** What the hub sends a client: replies, and frames. Only `event` is part of a transcript. */
@@ -142,6 +153,13 @@ export type HubFrame =
   | { type: "harnesses"; items: HarnessInfo[] }
   /** The whole queue, not a delta, so a client never reconciles an edit. Never stored. */
   | { type: "queue"; sessionId: SessionId; items: QueuedMessage[] }
+  /**
+   * What this session's agent says it offers: the models it can switch to, and the thinking levels
+   * this model has. Live state, so it is rewritten wholesale and snapshotted per attach (G3) and
+   * never appended to the transcript — a picker's contents are not a line of it. Empty means the
+   * agent has not answered yet, which a client shows rather than guessing a list.
+   */
+  | { type: "options"; sessionId: SessionId; models: ModelInfo[]; thinkingLevels: string[] }
   /** Show this on the device. About an event, not part of the transcript. */
   | { type: "notify"; id: string; title: string; body: string; tag: string };
 

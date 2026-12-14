@@ -69,10 +69,26 @@ test("opens the session on its newest page", async ({ page }) => {
   await expect(page.getByText("Hello world").last()).toBeVisible();
   await expect(page.getByText(seedPrompt(1), { exact: true })).toHaveCount(0);
 
-  // The controls are the ones this session's capabilities name: the abort it can do, and an honest
-  // line for the ones this build has no control for instead of a button that could not work.
+  // The controls are the ones this session's capabilities name: the abort it can do, the model and
+  // thinking level the agent listed, and an honest line for the ones this build has no control for
+  // instead of a button that could not work.
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
-  await expect(page.getByTestId("reported-not-answerable")).toContainText("models");
+  await expect(page.getByTestId("reported-not-answerable")).toContainText("permissionModes");
+});
+
+test("offers the model and level the agent listed, and sends a switch", async ({ page }) => {
+  await openSession(page);
+
+  // The hub asks the live session what it offers when a client attaches, so the pickers are filled
+  // from the agent's own answer rather than from a list the client carries (ADR 0037).
+  const model = page.getByTestId("model-picker");
+  await expect(model).toBeVisible();
+  await expect(model.locator("option").first()).toHaveText(/fake-model|Fake/);
+  await expect(page.getByTestId("thinking-picker")).toBeVisible();
+
+  await model.selectOption("fake/other-model");
+  // The row says what the agent reports it settled on, not what was asked for.
+  await expect(model).toHaveValue("fake/other-model");
 });
 
 test("scrolls back to the first event", async ({ page }) => {

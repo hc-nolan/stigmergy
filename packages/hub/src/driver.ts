@@ -6,7 +6,13 @@
 // progress live in memory, the position lives on the session row, and a committed batch goes to
 // `onCommit` for the server to fan out and is then dropped.
 
-import type { HarnessTranslator, RawChunk, SessionId, StoredEvent } from "@stigmergy-dev/protocol";
+import type {
+  HarnessTranslator,
+  LivePatch,
+  RawChunk,
+  SessionId,
+  StoredEvent,
+} from "@stigmergy-dev/protocol";
 import type { EventLog } from "./events.ts";
 import type { SessionRecord } from "./sessions.ts";
 
@@ -26,8 +32,16 @@ export interface RelayReader {
   };
 }
 
-/** What the server subscribes to: every batch the log stored, in order. */
-export type CommitListener = (sessionId: SessionId, events: StoredEvent[]) => void;
+/**
+ * What the server subscribes to: every batch the log stored, in order, and whatever the same frames
+ * said about the session right now. A chunk can carry a live patch and no events at all — an agent
+ * answering what models it offers — which is why this is not the commit listener's event list.
+ */
+export type CommitListener = (
+  sessionId: SessionId,
+  events: StoredEvent[],
+  live: LivePatch | undefined,
+) => void;
 
 /** The `relay.read` a driver has in flight: its stream, its result, and its cancel. */
 type PendingRead = ReturnType<RelayReader["request"]>;
@@ -165,7 +179,10 @@ export class Driver {
     });
     this.#committed = translation.safeOffset;
     // A batch that stored nothing — every event in it was a delta this commit coalesced away, or
-    // the chunk carried only a fire-and-forget frame — has nothing to fan out.
-    if (stored.length > 0) this.#onCommit?.(this.sessionId, stored);
+    // the chunk carried only a fire-and-forget frame — still has something to say when the frames
+    // answered what the agent offers: that is live state, not a transcript line.
+    if (stored.length > 0 || translation.live !== undefined) {
+      this.#onCommit?.(this.sessionId, stored, translation.live);
+    }
   }
 }

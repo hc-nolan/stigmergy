@@ -13,6 +13,8 @@
 
 import {
   type LimitWindow,
+  type LivePatch,
+  type ModelInfo,
   type PermissionOption,
   type QuestionData,
   type RawChunk,
@@ -40,6 +42,10 @@ const DECISION_DENY = "deny";
 /** As much of a console line as is worth storing (pi's limit, because a reader's is the same). */
 const MAX_RAW_CHARS = 4096;
 
+/** A deterministic request id, shared with the frames `harness.ts` writes: the log holds both. */
+export const MODELS_REQUEST = "models";
+export const MODEL_REQUEST = "model";
+
 export interface TranslateState {
   /** The frame in progress, per direction. Nothing else about the agent is remembered. */
   frames: FramesState;
@@ -62,6 +68,11 @@ export interface TranslateState {
   limits?: Readonly<Record<string, LimitWindow>>;
   /** The record types this build could not bridge, so each is reported once. */
   unbridged?: readonly string[];
+  /**
+   * The model the hub asked for, held until the SDK's reply says it took it. The reply carries no
+   * value, and the session reports its model at `init`, which does not come round again.
+   */
+  requestedModel?: string;
 }
 
 export function initialTranslateState(): TranslateState {
@@ -73,6 +84,8 @@ export interface Translation {
   events: TranslatedEvent[];
   /** Message ids whose streaming rows these events replace (ADR 0024). */
   coalesce?: readonly string[];
+  /** What the frames said about the session right now: the model it is really on, what it offers. */
+  live?: LivePatch;
   /** Where a restart may begin: the frames before this offset are whole, and emitted. */
   safeOffset: number;
 }
@@ -130,6 +143,8 @@ function draftOf(state: TranslateState, next: number): Draft {
     ...(state.mode === undefined ? {} : { mode: state.mode }),
     limits: { ...state.limits },
     unbridged: [...(state.unbridged ?? [])],
+    ...(state.requestedModel === undefined ? {} : { requestedModel: state.requestedModel }),
+    live: {},
     safeOffset: next,
   };
 }
@@ -145,8 +160,10 @@ function finish(draft: Draft): Translation {
       ...(draft.mode === undefined ? {} : { mode: draft.mode }),
       ...(Object.keys(draft.limits).length === 0 ? {} : { limits: draft.limits }),
       ...(draft.unbridged.length === 0 ? {} : { unbridged: draft.unbridged }),
+      ...(draft.requestedModel === undefined ? {} : { requestedModel: draft.requestedModel }),
     },
     events: draft.events,
+    ...(Object.keys(draft.live).length === 0 ? {} : { live: draft.live }),
     // An open message pins the checkpoint to where it started: everything the driver stored from
     // there on is what a resume translates again (ADR 0027).
     safeOffset: Math.min(draft.safeOffset, draft.messageAt ?? draft.safeOffset),
@@ -167,6 +184,47 @@ interface Draft {
   mode?: string;
   limits: Record<string, LimitWindow>;
   unbridged: string[];
+  requestedModel?: string | undefined;
+  live: LivePatch;
+}
+
+/**
+ * What the companion answered. A switch is confirmed by the ask it is answering — the reply carries
+ * no model — and a list is the SDK's own, which is the only place a picker's entries can come from.
+ */
+function onReply(draft: Draft, record: Json): void {
+  if (record.id === MODELS_REQUEST) {
+    const items = modelList(record.result);
+    if (items.length > 0) draft.live.models = items;
+    return;
+  }
+  if (record.id === MODEL_REQUEST) {
+    if (draft.requestedModel !== undefined) draft.live.model = draft.requestedModel;
+    draft.requestedModel = undefined;
+  }
+}
+
+/**
+ * The SDK's model entries as a picker reads them: `value` is the alias its `setModel` takes,
+ * `displayName` is what a person calls it, and `resolvedModel` is the wire id the session reports —
+ * which is how a client can tell which entry is the one running.
+ */
+function modelList(raw: unknown): ModelInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ModelInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const model = entry as Json;
+    const value = str(model.value);
+    if (value === undefined || value.length === 0) continue;
+    const resolved = str(model.resolvedModel);
+    out.push({
+      value,
+      label: str(model.displayName) ?? value,
+      ...(resolved === undefined ? {} : { resolvedModel: resolved }),
+    });
+  }
+  return out;
 }
 
 /** A status event, written only when it says something new. */
@@ -337,6 +395,7 @@ function onFrame(draft: Draft, frame: Frame): void {
       // — the pickers are a slice of their own — but a refusal means the operator's control did
       // nothing, and silence about that is the one thing a transcript may not do (G13).
       if (record.ok === false) {
+        draft.requestedModel = undefined;
         draft.events.push({
           ts,
           event: {
@@ -345,7 +404,9 @@ function onFrame(draft: Draft, frame: Frame): void {
             message: `claude refused a control: ${str(record.error) ?? "no reason given"}`,
           },
         });
+        return;
       }
+      onReply(draft, record);
       return;
 
     default:
@@ -355,6 +416,10 @@ function onFrame(draft: Draft, frame: Frame): void {
 }
 
 function onSystem(draft: Draft, record: Json, ts: number, offset: number): void {
+  // The model the CLI resolved: a spawn asks for an alias the org may redirect, so this is the only
+  // statement about what a session is really running.
+  const model = str(record.model);
+  if (model !== undefined) draft.live.model = model;
   // The CLI reports the mode it really started in (an org policy or a resume can differ from what
   // was asked), and a later status record reports a change made behind the client's back (ADR 0032).
   const mode = str(record.permissionMode);
@@ -426,8 +491,15 @@ function onStreamEvent(draft: Draft, event: Json | undefined, ts: number, offset
 function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
   // `permission_response` and `request` are commands, not rows. What the agent did with one is its
   // own settlement frame — drawing a second row from the command would say it twice, and a notice
-  // would be worse: it would report this build cannot show something it simply chose not to.
-  if (str(record.type) !== "prompt") return;
+  // would be worse: it would report this build cannot show something it simply chose not to. The
+  // one request worth remembering is a model switch, whose reply names no model at all.
+  if (str(record.type) !== "prompt") {
+    if (record.type === "request" && record.method === "setModel") {
+      const value = str((record.params as Json | undefined)?.value);
+      if (value !== undefined) draft.requestedModel = value;
+    }
+    return;
+  }
 
   const content = record.content;
   const { text } = blocksToText(content);

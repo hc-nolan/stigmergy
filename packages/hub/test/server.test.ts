@@ -1563,3 +1563,204 @@ function textOf(data: RawData): string {
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
   return data.toString("utf8");
 }
+
+describe("the model and the thinking level", () => {
+  /** Every frame the hub wrote to the agent, decoded. */
+  function sentFrames(opened: Fixture): unknown[] {
+    const out: unknown[] = [];
+    for (const record of inputFrames(opened)) {
+      if ("dir" in record) out.push(JSON.parse(record.data) as unknown);
+    }
+    return out;
+  }
+
+  /** The kinds of frame the hub wrote, which is what a test about a control reads. */
+  function asked(opened: Fixture): string[] {
+    return sentFrames(opened).map((frame) => (frame as { type?: string }).type ?? "?");
+  }
+
+  it("asks a session what it offers when a client attaches, and sends the answers whole", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+
+    // A client that attaches is sent the row, the queue and the options: the hub holds no list for
+    // a session it has just spawned, so it asks the agent (ADR 0037).
+    expect(wire.of("options")).toHaveLength(1);
+    expect(wire.of("options")[0]).toMatchObject({ sessionId: opened.session.id, models: [] });
+
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "options" &&
+          frame.sessionId === opened.session.id &&
+          frame.models.length > 0,
+      ),
+    );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "options" &&
+          frame.sessionId === opened.session.id &&
+          frame.models.length > 0 &&
+          frame.thinkingLevels.length > 0,
+      ),
+    );
+    await untilTrue(() => asked(opened).includes("get_state"));
+    expect(asked(opened)).toEqual(
+      expect.arrayContaining([
+        "get_available_models",
+        "get_available_thinking_levels",
+        "get_state",
+      ]),
+    );
+    const options = wire.of("options").at(-1);
+    expect(options?.models.map((model) => model.value)).toEqual([
+      "fake/fake-model",
+      "fake/other-model",
+    ]);
+    // Only the levels this build offers, in its own order: the fake has `high, low, off`.
+    expect(options?.thinkingLevels).toEqual(["off", "low", "high"]);
+  }, 30_000);
+
+  it("shows what the agent reports it is running, not what the spawn asked for", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.model !== undefined),
+    );
+    expect(wire.of("session").at(-1)?.session).toMatchObject({
+      model: "fake/fake-model",
+      thinkingLevel: "high",
+    });
+  }, 30_000);
+
+  it("switches the model with the frame the agent takes, and reports the one it settled on", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.models.length > 0),
+    );
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "model", value: "fake/other-model" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.model === "fake/other-model",
+      ),
+    );
+
+    expect(sentFrames(opened)).toContainEqual({
+      type: "set_model",
+      id: "model",
+      provider: "fake",
+      modelId: "other-model",
+    });
+  }, 30_000);
+
+  it("refuses a level this model does not offer, rather than letting the agent clamp it", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.thinkingLevels.length > 0),
+    );
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "thinking", level: "medium" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "unsupported" } });
+    expect(wire.of("error")[0]?.error.message).toContain("off, low, high");
+    // Nothing reached the agent, so nothing had to be un-done.
+    expect(asked(opened)).not.toContain("set_thinking_level");
+  }, 30_000);
+
+  it("takes a level the model does offer, and follows the agent's own report of it", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.thinkingLevels.length > 0),
+    );
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "thinking", level: "low" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.thinkingLevel === "low"),
+    );
+
+    expect(wire.of("session").at(-1)?.session.thinkingLevel).toBe("low");
+  }, 30_000);
+
+  it("refuses a level this build does not have at all", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "thinking", level: "maximal" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "bad-request" } });
+  }, 30_000);
+
+  it("refuses a level for a harness that claims no levels", async () => {
+    const narrowed = new HarnessRegistry([
+      {
+        ...piHarness,
+        capabilities: PI_CAPABILITIES.filter((capability) => capability !== "thinkingLevels"),
+      },
+    ]);
+    const opened = await open({ registry: narrowed });
+    const wire = await connect(opened.hub);
+
+    wire.send({
+      type: "command",
+      id: 1,
+      sessionId: opened.session.id,
+      command: { type: "thinking", level: "low" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+
+    expect(wire.of("error")[0]).toMatchObject({ error: { code: "unsupported" } });
+    expect(asked(opened)).not.toContain("set_thinking_level");
+  }, 30_000);
+
+  it("answers the new-session sheet with what that harness last reported", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.models.length > 0),
+    );
+
+    // The sheet opens before there is a session to ask, so its list is what a live one reported.
+    wire.send({ type: "models", id: 5, harness: "pi" });
+    await wire.until((frames) => frames.some((frame) => frame.type === "models" && frame.id === 5));
+    expect(wire.of("models")[0]?.items.map((model) => model.value)).toEqual([
+      "fake/fake-model",
+      "fake/other-model",
+    ]);
+
+    // A harness this hub has never run has nothing to show, and says so rather than inventing one:
+    // the sheet then offers that harness's own default.
+    wire.send({ type: "models", id: 6, harness: "claude" });
+    await wire.until((frames) => frames.some((frame) => frame.type === "models" && frame.id === 6));
+    expect(wire.of("models")[1]?.items).toEqual([]);
+  }, 30_000);
+});

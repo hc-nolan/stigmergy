@@ -103,8 +103,11 @@ Rules carried over from v0.1, each with the test that now holds it:
 - **A desk prompt.** Headless claude has no dialog on the host's screen. The SDK's
   `request_user_dialog` is the opposite: the CLI asks _us_ to render it, and fails closed on absence,
   so a `dialogKind` we do not declare is never emitted and its flow takes its own default.
-- **Thinking levels.** Effort levels exist per model, but nothing in this build can produce the
-  list the picker would show, so the capability waits for its own slice (ADR 0032 § the choices).
+- **Thinking levels.** Effort levels exist per model, but the SDK enumerates models, not the effort
+  each one takes, so there is still no list to offer and the capability stays out (ADR 0038).
+- **`models`, though, is driven.** `discover()` asks the companion's own `models` request, the reply
+  becomes a live patch (`value`, `displayName`, and the wire id as `resolvedModel`), and a switch
+  travels as a `setModel` request. A model is not a credential: auth and endpoints stay the host's.
 
 ## What it reuses instead of inventing
 

@@ -42,6 +42,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0035](0035-compression-runs-on-the-hub.md)          | Compression runs on the hub, and the provider key stays the host's     |
 | [0036](0036-pis-questions-wait-for-the-extension.md) | Pi's `questions` waits for the extension channel                       |
 | [0037](0037-a-usage-row-is-priced-by-its-turn.md)    | A usage row is priced by its own turn, and called an estimate          |
+| [0038](0038-the-model-and-its-levels.md)             | The model and its levels are live state, asked of the agent            |
 
 New records copy this shape:
 

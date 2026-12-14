@@ -11,6 +11,7 @@ import type { SessionEvent } from "./events.ts";
 import type { Inventory, Probe, RawChunk, RelaySpec } from "./hostd.ts";
 import type { HarnessName, SessionInfo } from "./session.ts";
 import type { SessionId } from "./session-id.ts";
+import type { ModelInfo } from "./shapes.ts";
 
 /** What a harness asks hostd to run for a new session. */
 export interface SpawnRequest {
@@ -49,6 +50,21 @@ export interface TranslatedEvent {
   ts: number;
 }
 
+/**
+ * What an agent reports about itself that is not a line of the transcript: the model it is really
+ * running, and what it can switch to. The two scalars become the session's row — the header says
+ * what runs, not what was asked for — and the lists are live state the client's pickers read (G3).
+ *
+ * A patch is derived from frames like an event is, so a reindex reproduces the same ones; but it is
+ * never stored, because it is a statement about now rather than something that happened.
+ */
+export interface LivePatch {
+  model?: string;
+  thinkingLevel?: string;
+  models?: readonly ModelInfo[];
+  thinkingLevels?: readonly string[];
+}
+
 /** One chunk's worth of translation: what it produced, and where translation may restart. */
 export interface TranslatedBatch<S> {
   /** Where the next chunk starts from. In memory only: a restart replays the frames (ADR 0023 §5). */
@@ -56,6 +72,11 @@ export interface TranslatedBatch<S> {
   events: readonly TranslatedEvent[];
   /** Message ids whose streaming rows these events replace (ADR 0024). */
   coalesce?: readonly string[];
+  /**
+   * What the batch says about the session right now — its model, its levels — for a chunk that
+   * carried no transcript line at all. Absent when the frames said nothing about any of it.
+   */
+  live?: LivePatch;
   /**
    * The raw offset a driver may persist for this chunk: its checkpoint. Never inside a frame, and
    * never inside a group of frames whose translation is not finished — a translator holds it at the
@@ -118,6 +139,13 @@ export interface Harness {
   translator(): HarnessTranslator<unknown>;
   /** The frames that carry a command, or `unsupported` when this harness has no channel for it. */
   command(cmd: ClientCommand, session: SessionInfo): CommandFrames;
+  /**
+   * The frames that ask the agent what it offers — its models, and the thinking levels the model it
+   * is on has — or `unsupported` when it has no channel for that. The hub sends these to a session
+   * whose lists it does not hold, and again when the model changes, because the levels belong to
+   * the model. Absent on a harness whose capabilities claim neither.
+   */
+  discover?(session: SessionInfo): CommandFrames;
   /** The standing memory instruction, in the way this harness can take it. */
   memoryPrompt(ctx: SpawnContext): Injection;
 }

@@ -1,4 +1,4 @@
-import type { RawChunk, RawRecord, SessionEvent } from "@stigmergy-dev/protocol";
+import type { LivePatch, RawChunk, RawRecord, SessionEvent } from "@stigmergy-dev/protocol";
 import { describe, expect, it } from "vitest";
 import {
   initialTranslateState,
@@ -26,6 +26,8 @@ function chunk(offset: number, value: RawRecord): RawChunk {
 interface Run {
   events: TranslatedEvent[];
   coalesce: string[][];
+  /** What each chunk said about the session itself, rather than about the conversation. */
+  lives: LivePatch[];
   offsets: number[];
   state: TranslateState;
 }
@@ -33,17 +35,22 @@ interface Run {
 function run(chunks: RawChunk[], state: TranslateState = initialTranslateState()): Run {
   const events: TranslatedEvent[] = [];
   const coalesce: string[][] = [];
+  const lives: LivePatch[] = [];
   const offsets: number[] = [];
   let current = state;
   for (const item of chunks) {
     const translation = translate(current, item);
     events.push(...translation.events);
     if (translation.coalesce !== undefined) coalesce.push([...translation.coalesce]);
+    if (translation.live !== undefined) lives.push(translation.live);
     offsets.push(translation.safeOffset);
     current = translation.state;
   }
-  return { events, coalesce, offsets, state: current };
+  return { events, coalesce, lives, offsets, state: current };
 }
+
+/** The last word on anything: what the session is, as the frames so far reported it. */
+const live = (lives: LivePatch[]): LivePatch => Object.assign({}, ...lives);
 
 const lines = (events: TranslatedEvent[]): SessionEvent[] => events.map((item) => item.event);
 const types = (events: TranslatedEvent[]): string[] => lines(events).map((event) => event.type);
@@ -665,5 +672,71 @@ describe("the end of a log", () => {
         message: "claude refused a control: unknown permission mode: paisley",
       },
     ]);
+  });
+});
+
+describe("what claude says it is", () => {
+  it("reports the model the CLI resolved, not the alias that was asked for", () => {
+    const { lives } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "system",
+          subtype: "init",
+          session_id: "s1",
+          model: "claude-opus-5-5",
+        }),
+      ),
+    ]);
+
+    expect(live(lives).model).toBe("claude-opus-5-5");
+  });
+
+  it("reads the SDK's model list with the alias to send and the id it resolves to", () => {
+    const { lives, events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "models",
+          ok: true,
+          result: [
+            { value: "opus", displayName: "Opus", resolvedModel: "claude-opus-5-5" },
+            { value: "sonnet", displayName: "Sonnet" },
+            { displayName: "no value: not a choice" },
+          ],
+        }),
+      ),
+    ]);
+
+    expect(live(lives).models).toEqual([
+      { value: "opus", label: "Opus", resolvedModel: "claude-opus-5-5" },
+      { value: "sonnet", label: "Sonnet" },
+    ]);
+    expect(events).toEqual([]);
+  });
+
+  it("takes a model switch as done when the companion says ok, and drops it when refused", () => {
+    const asked = chunk(
+      0,
+      record("in", { type: "request", id: "model", method: "setModel", params: { value: "opus" } }),
+    );
+    const accepted = run([
+      asked,
+      chunk(40, record("out", { type: "response", id: "model", ok: true, result: null })),
+    ]);
+    expect(live(accepted.lives).model).toBe("opus");
+
+    const refused = run([
+      asked,
+      chunk(
+        40,
+        record("out", { type: "response", id: "model", ok: false, error: "no such account model" }),
+      ),
+      chunk(80, record("out", { type: "response", id: "model", ok: true, result: null })),
+    ]);
+    // The refusal is a notice, and the next success has no ask behind it to confirm.
+    expect(types(refused.events)).toEqual(["notice"]);
+    expect(live(refused.lives).model).toBeUndefined();
   });
 });

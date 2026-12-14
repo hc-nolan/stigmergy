@@ -130,6 +130,28 @@ export const piHarness: Harness = {
         // answers with a refusal, which the translator stores as a notice: the frame is in the log
         // either way, so the refusal is visible rather than assumed.
         return [{ frame: { type: "set_permission_mode", mode: cmd.mode } }];
+      case "model": {
+        // The list pi offers is `provider/id`, which is also what `--model` takes, so the value
+        // travels as it came: a value with no provider is passed on and pi refuses it, visibly.
+        const slash = cmd.value.indexOf("/");
+        return [
+          {
+            frame:
+              slash > 0
+                ? {
+                    type: "set_model",
+                    id: MODEL_REQUEST,
+                    provider: cmd.value.slice(0, slash),
+                    modelId: cmd.value.slice(slash + 1),
+                  }
+                : { type: "set_model", id: MODEL_REQUEST, modelId: cmd.value },
+          },
+        ];
+      }
+      case "thinking":
+        // pi clamps a level the model has no mapping for rather than refusing it (RA-67), so the
+        // hub checks the level against the list the agent reported before it gets here.
+        return [{ frame: { type: "set_thinking_level", id: THINKING_REQUEST, level: cmd.level } }];
       default:
         // `answer` needs a questionnaire channel this build has none of: pi has no built-in
         // questionnaire, and the extension that publishes one is not ported (ADR 0036).
@@ -142,7 +164,31 @@ export const piHarness: Harness = {
   memoryPrompt(): Injection {
     return { text: MEMORY_PROMPT };
   },
+
+  /**
+   * Three questions, each answered with frames the translator turns into a live patch: the models
+   * pi can switch to, the levels the model it is on offers, and `get_state`, which is how a session
+   * that was already running reports the model and level it is actually on.
+   */
+  discover(): CommandFrames {
+    return [
+      { frame: { type: "get_available_models", id: MODELS_REQUEST } },
+      { frame: { type: "get_available_thinking_levels", id: LEVELS_REQUEST } },
+      { frame: { type: "get_state", id: STATE_REQUEST } },
+    ];
+  },
 };
+
+/**
+ * Deterministic request ids. The frames are in the log, so a reindex reads the same ones back; and
+ * a reply is matched by the `command` it names rather than by its id, because that is what pi
+ * echoes in both places.
+ */
+const MODELS_REQUEST = "models";
+const LEVELS_REQUEST = "levels";
+const MODEL_REQUEST = "model";
+const THINKING_REQUEST = "thinking";
+const STATE_REQUEST = "state";
 
 function withImages(
   frame: { type: string },

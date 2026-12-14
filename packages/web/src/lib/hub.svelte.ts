@@ -15,6 +15,7 @@ import {
   type HarnessInfo,
   type HarnessName,
   type HubFrame,
+  type ModelInfo,
   placeEvent,
   type QueuedMessage,
   type SessionId,
@@ -39,6 +40,12 @@ export class Transcript {
 
 export type Connection = "connecting" | "open" | "closed";
 
+/** What a session's agent says it can switch to, as far as this client has heard. */
+export interface Options {
+  models: ModelInfo[];
+  thinkingLevels: string[];
+}
+
 /** The client's stores, and the one connection that fills them. */
 export class HubClient {
   connection = $state<Connection>("connecting");
@@ -59,6 +66,13 @@ export class HubClient {
    * wholesale, so it arrives whole and replaces what this client had (ADR 0029).
    */
   readonly #queues = new SvelteMap<SessionId, QueuedMessage[]>();
+  /**
+   * What each session's agent says it offers: its models and this model's thinking levels. Live
+   * state like the queue, and empty until the agent answers (ADR 0037).
+   */
+  readonly #options = new SvelteMap<SessionId, Options>();
+  /** What each harness last reported, for the sheet that starts a session before one exists. */
+  readonly #models = new SvelteMap<HarnessName, ModelInfo[]>();
   #socket: WebSocket | undefined;
   #ids = 0;
   /**
@@ -75,6 +89,32 @@ export class HubClient {
    */
   queue(sessionId: SessionId): QueuedMessage[] {
     return this.#queues.get(sessionId) ?? [];
+  }
+
+  /** The model and level lists a session's pickers offer. Empty means the agent has not said. */
+  options(sessionId: SessionId | undefined): Options {
+    if (sessionId === undefined) return { models: [], thinkingLevels: [] };
+    return this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
+  }
+
+  /**
+   * The models a harness offered last time one of its sessions ran, for the new-session sheet. A
+   * harness nothing has run yet answers with nothing, and the sheet offers its own default.
+   */
+  async models(harness: HarnessName): Promise<ModelInfo[]> {
+    const reply = await this.#request((id) => ({ type: "models", id, harness }));
+    if (reply.type !== "models") {
+      this.problem = failed(reply);
+      return this.#models.get(harness) ?? [];
+    }
+    this.#models.set(harness, reply.items);
+    return reply.items;
+  }
+
+  /** What this client last heard a harness offers: for the sheet, which renders before asking. */
+  harnessModels(harness: HarnessName | undefined): ModelInfo[] {
+    if (harness === undefined) return [];
+    return this.#models.get(harness) ?? [];
   }
 
   /** The transcript of a session, created empty on first use. */
@@ -224,8 +264,14 @@ export class HubClient {
   }
 
   /** Ask the hub to start a session, and resolve with the session id it minted. */
-  async spawn(harness: HarnessName, cwd: string): Promise<SessionId> {
-    const reply = await this.#request((id) => ({ type: "spawn", id, harness, cwd }));
+  async spawn(harness: HarnessName, cwd: string, model?: string): Promise<SessionId> {
+    const reply = await this.#request((id) => ({
+      type: "spawn",
+      id,
+      harness,
+      cwd,
+      ...(model === undefined || model === "" ? {} : { model }),
+    }));
     if (reply.type === "spawned") {
       this.problem = undefined;
       return reply.sessionId;
@@ -288,9 +334,17 @@ export class HubClient {
         this.harnesses = frame.items;
         return;
       }
+      case "options": {
+        this.#options.set(frame.sessionId, {
+          models: frame.models,
+          thinkingLevels: frame.thinkingLevels,
+        });
+        return;
+      }
       case "page":
       case "ok":
       case "spawned":
+      case "models":
       case "error": {
         const waiting = this.#pending.get(frame.id);
         if (waiting !== undefined) {
