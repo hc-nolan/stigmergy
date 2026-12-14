@@ -51,8 +51,8 @@ export interface TranslatedEvent {
 }
 
 /**
- * What an agent reports about itself that is not a line of the transcript: the model it is really
- * running, and what it can switch to. The two scalars become the session's row — the header says
+ * What an agent reports about itself that is not a line of the transcript: the model it says it
+ * is on, and what it can switch to. The two scalars become the session's row — the header says
  * what runs, not what was asked for — and the lists are live state the client's pickers read (G3).
  *
  * A patch is derived from frames like an event is, so a reindex reproduces the same ones; but it is

@@ -26,7 +26,7 @@ const offersModels = $derived(session.capabilities.includes("models"));
 const offersLevels = $derived(session.capabilities.includes("thinkingLevels"));
 
 /**
- * The entry the session is really on. A harness may offer an alias and report the wire id behind
+ * The entry the session is on. A harness may offer an alias and report the wire id behind
  * it, so `resolvedModel` counts as a match; nothing matching is a real state, and the select says
  * what the agent reported rather than pretending an entry is current.
  */

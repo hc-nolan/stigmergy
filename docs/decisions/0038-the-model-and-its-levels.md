@@ -53,7 +53,7 @@ transcript row (G1). They are also rewritten whole whenever the agent answers ag
   something to offer. Capability without a list shows the row's value as a fact, never a menu that
   opens on nothing.
 - Facts from the agent are re-derived from the raw frames after adoption, and the two scalars are
-  columns, so a restart keeps the header honest and the lists are asked for again on the next
+  columns, so a restart does not lose them and the lists are asked for again on the next
   attach.
 - `ModelInfo` loses `current` and gains `resolvedModel`: a claude list offers an alias and the
   session reports the wire id, so the client marks the running model by either, from the row.

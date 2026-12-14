@@ -70,8 +70,8 @@ test("opens the session on its newest page", async ({ page }) => {
   await expect(page.getByText(seedPrompt(1), { exact: true })).toHaveCount(0);
 
   // The controls are the ones this session's capabilities name: the abort it can do, the model and
-  // thinking level the agent listed, and an honest line for the ones this build has no control for
-  // instead of a button that could not work.
+  // thinking level the agent listed, and a line saying so for the capabilities this build has no
+  // control for instead of a button that could not work.
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
   await expect(page.getByTestId("reported-not-answerable")).toContainText("permissionModes");
 });

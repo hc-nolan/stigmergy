@@ -90,7 +90,7 @@ export interface Translation {
   events: TranslatedEvent[];
   /** Message ids whose streaming rows these events replace (ADR 0024). */
   coalesce?: readonly string[];
-  /** What the frames said about the session right now: the model it is really on, what it offers. */
+  /** What the frames said about the session right now: the model it says it is on, what it offers. */
   live?: LivePatch;
   /** Where a restart may begin: the frames before this offset are whole, and emitted. */
   safeOffset: number;
@@ -433,7 +433,7 @@ function onFrame(draft: Draft, frame: Frame): void {
 
 function onSystem(draft: Draft, record: Json, ts: number, offset: number): void {
   // The model the CLI resolved: a spawn asks for an alias the org may redirect, so this is the only
-  // statement about what a session is really running.
+  // frame that names the model this session runs.
   const model = str(record.model);
   if (model !== undefined) reportModel(draft, model);
   // The CLI reports the mode it really started in (an org policy or a resume can differ from what

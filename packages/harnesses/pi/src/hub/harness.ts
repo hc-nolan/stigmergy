@@ -168,7 +168,7 @@ export const piHarness: Harness = {
   /**
    * Three questions, each answered with frames the translator turns into a live patch: the models
    * pi can switch to, the levels the model it is on offers, and `get_state`, which is how a session
-   * that was already running reports the model and level it is actually on.
+   * that was already running reports its model and its level.
    */
   discover(): CommandFrames {
     return [
