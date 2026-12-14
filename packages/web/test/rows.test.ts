@@ -191,6 +191,99 @@ describe("a notice that may be sent again", () => {
   });
 });
 
+describe("a usage row", () => {
+  it("carries the cached tokens a row would otherwise hide", () => {
+    const rows = buildRows([
+      stored({
+        type: "usage",
+        input: 2,
+        output: 19,
+        cacheRead: 18570,
+        cacheWrite: 0,
+      }),
+    ]);
+
+    // The cached tokens are most of what the turn cost, so a row that dropped them would show the
+    // cheap part and hide the rest (STIG-88).
+    expect(rows[0]).toMatchObject({
+      type: "usage",
+      input: 2,
+      output: 19,
+      cacheRead: 18570,
+      cacheWrite: 0,
+    });
+  });
+
+  it("differences a cumulative cost, and says nothing for the first one it holds", () => {
+    const rows = buildRows([
+      stored({ type: "usage", input: 2, output: 19, sessionCostUsd: 0.1459 }),
+      stored({ type: "usage", input: 2, output: 8, sessionCostUsd: 0.1888 }),
+      stored({ type: "usage", input: 2, output: 4, sessionCostUsd: 0.2019 }),
+    ]);
+
+    const usage = rows.map((row) => (row.type === "usage" ? row : undefined));
+    // The cumulative figure is the session's whole spend; only its growth is this turn's. The
+    // earliest row a client holds cannot know what came before it, so it claims no price at all.
+    expect(usage[0]).toMatchObject({ sessionUsd: 0.1459 });
+    expect(usage[0]?.costUsd).toBeUndefined();
+    expect(usage[1]?.costUsd).toBeCloseTo(0.0429, 6);
+    expect(usage[1]?.sessionUsd).toBe(0.1888);
+    expect(usage[2]?.costUsd).toBeCloseTo(0.0131, 6);
+  });
+
+  it("takes a per-message cost as it is, because it is not a running total", () => {
+    const rows = buildRows([
+      stored({ type: "usage", input: 10, output: 2, costUsd: 0.1 }),
+      stored({ type: "usage", input: 5, output: 3, costUsd: 0.2 }),
+    ]);
+
+    expect(rows.map((row) => (row.type === "usage" ? row.costUsd : undefined))).toEqual([0.1, 0.2]);
+    expect(rows.map((row) => (row.type === "usage" ? row.sessionUsd : undefined))).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("claims no price for a cumulative figure that fell", () => {
+    // A harness that restarts its session reports a smaller total than the one before it; the
+    // difference is negative and is not a turn's cost.
+    const rows = buildRows([
+      stored({ type: "usage", sessionCostUsd: 0.5 }),
+      stored({ type: "usage", sessionCostUsd: 0.01 }),
+    ]);
+
+    expect(rows[1]).toMatchObject({ sessionUsd: 0.01 });
+    expect((rows[1] as { costUsd?: number }).costUsd).toBeUndefined();
+  });
+
+  it("differences from the fallen figure once it has fallen", () => {
+    // The row that claimed nothing must still be what the next one subtracts: a stale high-water
+    // mark would price the following turn as most of a session.
+    const rows = buildRows([
+      stored({ type: "usage", sessionCostUsd: 0.5 }),
+      stored({ type: "usage", sessionCostUsd: 0.01 }),
+      stored({ type: "usage", sessionCostUsd: 0.03 }),
+    ]);
+
+    expect(rows.map((row) => (row.type === "usage" ? row.costUsd : undefined))).toEqual([
+      undefined,
+      undefined,
+      expect.closeTo(0.02, 6),
+    ]);
+  });
+
+  it("takes the event's own cost over the running total when a frame reports both", () => {
+    const rows = buildRows([
+      stored({ type: "usage", costUsd: 0.004, sessionCostUsd: 0.2 }),
+      stored({ type: "usage", sessionCostUsd: 0.21 }),
+    ]);
+
+    // One event never means two prices: its own figure is the one it reported for itself.
+    expect(rows[0]).toMatchObject({ costUsd: 0.004, sessionUsd: 0.2 });
+    expect((rows[1] as { costUsd?: number }).costUsd).toBeCloseTo(0.01, 6);
+  });
+});
+
 describe("the transcript", () => {
   it("keeps `seq` order, and keys each row by the event it came from", () => {
     const events = [

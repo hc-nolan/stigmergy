@@ -1,7 +1,8 @@
 # 0027. A checkpoint is a pair: the offset and the last `seq`
 
 Status: accepted · 2026-12-09 · supersedes the offset-only checkpoint in
-[0025](0025-driver-adoption.md) and the usage timing in [0023](0023-pi-translator.md)
+[0025](0025-driver-adoption.md) and the usage timing in [0023](0023-pi-translator.md) · its usage
+rule is refined by [0037](0037-a-usage-row-is-priced-by-its-turn.md)
 
 ## Context
 

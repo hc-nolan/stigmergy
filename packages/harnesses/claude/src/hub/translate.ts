@@ -473,8 +473,9 @@ function onAssistant(draft: Draft, record: Json, ts: number, offset: number): vo
   delete draft.message;
   delete draft.messageAt;
 
-  const usage = usageOf(payload.usage) ?? usageOf(record.usage);
-  if (usage !== undefined) draft.events.push({ ts, event: usage });
+  // No usage from this frame. The SDK reports an assistant message's usage as it streams, so it
+  // arrives partial, and there is one per message. The `result` frame counts the turn once, cache
+  // included, and carries the session's running cost with it.
 
   // The finished message is the first place a tool call's full input exists (it streams in as JSON
   // deltas), so the card is written again with its arguments.
@@ -514,18 +515,18 @@ function onUser(draft: Draft, record: Json, ts: number): void {
 }
 
 function onResult(draft: Draft, record: Json, ts: number): void {
-  const usage = record.usage as Json | undefined;
-  const input = typeof usage?.input_tokens === "number" ? usage.input_tokens : undefined;
-  const output = typeof usage?.output_tokens === "number" ? usage.output_tokens : undefined;
-  const cost = typeof record.total_cost_usd === "number" ? record.total_cost_usd : undefined;
-  if (input !== undefined || output !== undefined || cost !== undefined) {
+  const tokens = tokensOf(record.usage);
+  // `total_cost_usd` is the session's running cost, not this turn's: the client differences two of
+  // them, so the event carries what the frame said and nothing the translator worked out (ADR
+  // 0027).
+  const cost = num(record.total_cost_usd);
+  if (tokens !== undefined || cost !== undefined) {
     draft.events.push({
       ts,
       event: {
         type: "usage",
-        ...(input === undefined ? {} : { input }),
-        ...(output === undefined ? {} : { output }),
-        ...(cost === undefined ? {} : { costUsd: cost }),
+        ...(tokens ?? {}),
+        ...(cost === undefined ? {} : { sessionCostUsd: cost }),
       },
     });
   }
@@ -684,19 +685,33 @@ function todosOf(
 
 type TodoStatus = "pending" | "in_progress" | "completed";
 
-/** A message's token counts, which is all a per-message usage event carries. */
-type Usage = { type: "usage"; input?: number; output?: number };
-
-function usageOf(value: unknown): Usage | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const row = value as Json;
-  const input = typeof row.input_tokens === "number" ? row.input_tokens : undefined;
-  const output = typeof row.output_tokens === "number" ? row.output_tokens : undefined;
-  if (input === undefined && output === undefined) return undefined;
+/**
+ * A usage report's token counts under this protocol's names, without the ones it left out. The SDK
+ * spells the cached counts differently from the plain ones; on a long session they are most of the
+ * cost.
+ */
+function tokensOf(
+  usage: unknown,
+): { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } | undefined {
+  if (usage === null || typeof usage !== "object") return undefined;
+  const row = usage as Json;
+  const input = num(row.input_tokens);
+  const output = num(row.output_tokens);
+  const cacheRead = num(row.cache_read_input_tokens);
+  const cacheWrite = num(row.cache_creation_input_tokens);
+  if (
+    input === undefined &&
+    output === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined
+  ) {
+    return undefined;
+  }
   return {
-    type: "usage",
     ...(input === undefined ? {} : { input }),
     ...(output === undefined ? {} : { output }),
+    ...(cacheRead === undefined ? {} : { cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWrite }),
   };
 }
 
@@ -726,4 +741,8 @@ function clip(text: string): string {
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }

@@ -101,14 +101,14 @@ describe("a turn", () => {
     ]);
 
     // One status to running, one back to idle: `result` and `agent_settled` both end the turn and
-    // the second says nothing new.
+    // the second says nothing new. The turn's usage is written once, from the `result` frame: the
+    // assistant frame reports its own as it streams and is partial (STIG-88).
     expect(types(events)).toEqual([
       "status",
       "message",
       "delta",
       "delta",
       "message",
-      "usage",
       "usage",
       "status",
     ]);
@@ -194,6 +194,68 @@ describe("a turn", () => {
       "running",
       "idle",
     ]);
+  });
+});
+
+describe("what a turn cost", () => {
+  const result = (usage: unknown, cost: unknown): RawChunk =>
+    chunk(0, record("out", { type: "result", subtype: "success", usage, total_cost_usd: cost }));
+
+  it("is written once per turn, from the result frame, cache tokens included", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "assistant",
+          message: {
+            id: "msg-1",
+            content: [{ type: "text", text: "Got it" }],
+            // What the SDK reports while a message streams: two tokens out for a reply that wrote
+            // nineteen, and the cache writes it does not mention at all.
+            usage: { input_tokens: 2, output_tokens: 2 },
+          },
+        }),
+      ),
+      result(
+        {
+          input_tokens: 2,
+          output_tokens: 19,
+          cache_creation_input_tokens: 18570,
+          cache_read_input_tokens: 0,
+        },
+        0.1489,
+      ),
+    ]);
+
+    // The assistant frame's partial is not a row of its own, and the numbers the turn spent are not
+    // passed over (STIG-88).
+    expect(lines(events).filter((event) => event.type === "usage")).toEqual([
+      {
+        type: "usage",
+        input: 2,
+        output: 19,
+        cacheRead: 0,
+        cacheWrite: 18570,
+        sessionCostUsd: 0.1489,
+      },
+    ]);
+  });
+
+  it("carries the session's running total as the frame reports it, not a difference", () => {
+    // A difference spans frames, and a value that spans frames is one a rebuilt translator could
+    // not recover (ADR 0027). The client differences two of these instead.
+    const { events } = run([result({ input_tokens: 2, output_tokens: 4 }, 0.2019)]);
+
+    expect(lines(events)).toEqual([
+      { type: "usage", input: 2, output: 4, sessionCostUsd: 0.2019 },
+      { type: "status", status: "idle" },
+    ]);
+  });
+
+  it("writes a cost with no tokens beside it, when the frame reports only that", () => {
+    const { events } = run([result(undefined, 0.0125)]);
+
+    expect(lines(events)[0]).toEqual({ type: "usage", sessionCostUsd: 0.0125 });
   });
 });
 
