@@ -1022,18 +1022,29 @@ class Hub implements HubServer {
         return true;
       }
       case "queueSteer": {
-        const item = takeQueued(this.#db, session.id, command.id);
+        // Read it before taking it: `restoreQueued` puts an item back at the head, so refusing a
+        // send-now after taking one would reorder a queue whose head was some other message.
+        const item = listQueue(this.#db, session.id).find((queued) => queued.id === command.id);
         if (item === undefined) {
           this.#send(connection, errorFrame(id, "not-found", `no queued message ${command.id}`));
           return true;
         }
+        if (item.images !== undefined && item.images.length > 0) {
+          // A steer carries words. Dropping what the operator pasted is worse than saying no, so
+          // the message stays where it is and waits for the turn like it did before.
+          this.#send(
+            connection,
+            errorFrame(id, "unsupported", "send-now carries no images; wait for the turn to end"),
+          );
+          return true;
+        }
+        takeQueued(this.#db, session.id, command.id);
         this.#broadcastQueue(session.id);
+        // `steer` is the interrupt, and it is the only one: a bare `prompt` written mid-turn is not
+        // a steer — pi refuses it while it streams and claude queues it for the next turn, so a
+        // send-now sent as a prompt leaves the turn it was meant to interrupt still running.
         const frames = harness.command(
-          {
-            type: "prompt",
-            text: item.text,
-            ...(item.images === undefined ? {} : { images: item.images }),
-          },
+          { type: "steer", text: item.text },
           sessionInfoOf(session, harness),
         );
         if (!Array.isArray(frames)) {
@@ -1042,7 +1053,7 @@ class Hub implements HubServer {
           this.#broadcastQueue(session.id);
           this.#send(
             connection,
-            errorFrame(id, "unsupported", `${harness.name} has no channel for a prompt`),
+            errorFrame(id, "unsupported", `${harness.name} has no channel for a steer`),
           );
           return true;
         }

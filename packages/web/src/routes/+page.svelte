@@ -62,6 +62,12 @@ async function steerQueued(id: string): Promise<boolean> {
   return hub.queueCommand(sessionId, { type: "queueSteer", id });
 }
 
+async function steer(text: string): Promise<boolean> {
+  const sessionId = hub.opened;
+  if (sessionId === undefined) return false;
+  return hub.command(sessionId, { type: "steer", text });
+}
+
 async function spawn(harness: HarnessName, cwd: string): Promise<void> {
   const sessionId = await hub.spawn(harness, cwd);
   await hub.open(sessionId);
@@ -131,7 +137,12 @@ async function spawn(harness: HarnessName, cwd: string): Promise<void> {
         onremove={removeQueued}
         onsteer={steerQueued}
       />
-      <Composer onsend={prompt} busy={session.busy} />
+      <Composer
+        onsend={prompt}
+        onsteer={steer}
+        capabilities={session.capabilities}
+        busy={session.busy}
+      />
     {/if}
   </main>
 </div>
