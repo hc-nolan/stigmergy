@@ -20,7 +20,7 @@ import type {
   SpawnRequest,
 } from "@stigmergy-dev/protocol";
 import { sdkProbe } from "../shared/sdk.ts";
-import { initialTranslateState, translate } from "./translate.ts";
+import { initialTranslateState, MODEL_REQUEST, MODELS_REQUEST, translate } from "./translate.ts";
 
 /**
  * What claude can do, from the evidence ADR 0032 records: what v0.1 drove, what the SDK's typings
@@ -197,6 +197,20 @@ export const claudeHarness: Harness = {
             },
           },
         ];
+      case "model":
+        // The SDK's own switch, which takes the same value its `models` answer offers. A thinking
+        // level has no frame here at all: effort belongs to a model the SDK does not enumerate a
+        // list for, and this build claims no `thinkingLevels` capability.
+        return [
+          {
+            frame: {
+              type: "request",
+              id: MODEL_REQUEST,
+              method: "setModel",
+              params: { value: cmd.value },
+            },
+          },
+        ];
       default:
         // `input`/`key`/`resize` are a terminal's, and the queue commands are the hub's own.
         // Reported, not answerable.
@@ -206,6 +220,11 @@ export const claudeHarness: Harness = {
 
   memoryPrompt(): Injection {
     return { text: MEMORY_PROMPT };
+  },
+
+  /** The SDK enumerates its own list, and that answer is the only one worth showing. */
+  discover(): CommandFrames {
+    return [{ frame: { type: "request", id: MODELS_REQUEST, method: "models", params: {} } }];
   },
 };
 

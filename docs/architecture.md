@@ -196,6 +196,7 @@ interface Harness {
   spawn(req: SpawnRequest, ctx: SpawnContext): RelaySpec; // argv/env/cwd/companion for relay.spawn
   translator(session: SessionInfo): Translator; // raw frame → wire events
   command(cmd: ClientCommand, session: SessionInfo): RawFrame[] | Unsupported;
+  discover?(session: SessionInfo): RawFrame[] | Unsupported; // what the agent offers: models, levels
   importTranscript?(path: string): AsyncIterable<WireEvent>;
   listStored?(host: HostOps, cwd?: string): Promise<StoredConversation[]>;
   memoryPrompt(ctx: SpawnContext): Injection; // how §9's standing instruction gets in

@@ -73,12 +73,21 @@ export interface CommandInfo {
   argumentHint?: string;
 }
 
-/** One entry for the model picker; `value` is what the model command accepts. */
+/**
+ * One entry for the model picker; `value` is what the model command accepts, in the harness's own
+ * words. Which one is running is not part of the entry: the session's `model` says that, and a
+ * client marks the match.
+ */
 export interface ModelInfo {
   value: string;
   label: string;
   provider?: string;
-  current?: boolean;
+  /**
+   * The id the agent reports for this model, when it is not the same words it offers. A claude list
+   * offers an alias (`opus`) and answers with the wire id it resolved to (`…-opus-…`), so a client
+   * matching only `value` would mark nothing as current.
+   */
+  resolvedModel?: string;
 }
 
 /**

@@ -150,3 +150,40 @@ describe("pi's harness", () => {
     );
   });
 });
+
+describe("pi's model and thinking controls", () => {
+  it("splits a model value into the provider and id pi's frame wants", () => {
+    expect(frameOf({ type: "model", value: "fake/other-model" })).toEqual({
+      type: "set_model",
+      id: "model",
+      provider: "fake",
+      modelId: "other-model",
+    });
+  });
+
+  it("passes a model with no provider through, for the agent to refuse in its own words", () => {
+    expect(frameOf({ type: "model", value: "other-model" })).toEqual({
+      type: "set_model",
+      id: "model",
+      modelId: "other-model",
+    });
+  });
+
+  it("sends a thinking level as rpc state, not argv", () => {
+    expect(frameOf({ type: "thinking", level: "low" })).toEqual({
+      type: "set_thinking_level",
+      id: "thinking",
+      level: "low",
+    });
+  });
+
+  it("asks three questions when the hub has no list: models, levels, and what it is on", () => {
+    // `get_state` is how a session that was already running reports the model and level it is
+    // really on — the header reads that, never what a spawn asked for (ADR 0037).
+    expect(piHarness.discover?.(session)).toEqual([
+      { frame: { type: "get_available_models", id: "models" } },
+      { frame: { type: "get_available_thinking_levels", id: "levels" } },
+      { frame: { type: "get_state", id: "state" } },
+    ]);
+  });
+});

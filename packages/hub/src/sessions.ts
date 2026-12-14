@@ -50,6 +50,13 @@ export interface SessionRecord {
    * (ADR 0032).
    */
   mode?: string;
+  /**
+   * The model the agent reports it is running. The header shows this rather than what was asked for:
+   * a harness may resolve an alias to another model, or refuse the switch (ADR 0037).
+   */
+  model?: string;
+  /** The thinking level the agent reports it is at. Read from the agent, never assumed. */
+  thinkingLevel?: string;
 }
 
 export interface NewSession {
@@ -74,10 +81,12 @@ interface SessionRow {
   last_activity: number;
   agent_session_id: string | null;
   mode: string | null;
+  model: string | null;
+  thinking_level: string | null;
 }
 
 const COLUMNS =
-  "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity, agent_session_id, mode";
+  "id, host, harness, cwd, status, created_at, raw_offset, raw_seq, seq_high, unread, last_activity, agent_session_id, mode, model, thinking_level";
 
 function toRecord(row: SessionRow): SessionRecord {
   return {
@@ -94,6 +103,8 @@ function toRecord(row: SessionRow): SessionRecord {
     lastActivity: row.last_activity,
     ...(row.agent_session_id === null ? {} : { agentSessionId: row.agent_session_id }),
     ...(row.mode === null ? {} : { mode: row.mode }),
+    ...(row.model === null ? {} : { model: row.model }),
+    ...(row.thinking_level === null ? {} : { thinkingLevel: row.thinking_level }),
   };
 }
 
@@ -213,6 +224,34 @@ export function setSessionStatus(db: Database, id: SessionId, status: SessionSta
  */
 export function setSessionMode(db: Database, id: SessionId, mode: string): void {
   const result = db.prepare("update session set mode = ? where id = ?").run(mode, id);
+  if (result.changes === 0) throw new Error(`no such session: ${id}`);
+}
+
+/**
+ * Set the model, the level, or both, as the agent last reported them. Live state the header reads,
+ * written down so it survives the hub (ADR 0037). A report that says nothing new writes nothing, so
+ * a frame repeating the same model does not churn the row.
+ */
+export function setSessionModel(
+  db: Database,
+  id: SessionId,
+  model: string | undefined,
+  thinkingLevel: string | undefined,
+): void {
+  if (model === undefined && thinkingLevel === undefined) return;
+  const assignments: string[] = [];
+  const values: string[] = [];
+  if (model !== undefined) {
+    assignments.push("model = ?");
+    values.push(model);
+  }
+  if (thinkingLevel !== undefined) {
+    assignments.push("thinking_level = ?");
+    values.push(thinkingLevel);
+  }
+  const result = db
+    .prepare(`update session set ${assignments.join(", ")} where id = ?`)
+    .run(...values, id);
   if (result.changes === 0) throw new Error(`no such session: ${id}`);
 }
 

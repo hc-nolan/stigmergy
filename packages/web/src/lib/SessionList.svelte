@@ -3,7 +3,13 @@
 // `capabilities` and never on a harness's name, so a harness this client has never heard of
 // still lists, opens and takes a prompt. The new-session picker filters by the hub's `installed`
 // — may a session start here — and never by name.
-import type { HarnessInfo, HarnessName, SessionId, SessionInfo } from "@stigmergy-dev/protocol";
+import type {
+  HarnessInfo,
+  HarnessName,
+  ModelInfo,
+  SessionId,
+  SessionInfo,
+} from "@stigmergy-dev/protocol";
 import { hint, showsUnread } from "./sessions.ts";
 
 let {
@@ -12,32 +18,59 @@ let {
   onopen,
   harnesses,
   onspawn,
+  onmodels,
 }: {
   sessions: SessionInfo[];
   opened: SessionId | undefined;
   onopen: (sessionId: SessionId) => void;
   harnesses: HarnessInfo[];
-  onspawn: (harness: HarnessName, cwd: string) => Promise<void>;
+  onspawn: (harness: HarnessName, cwd: string, model?: string) => Promise<void>;
+  /** The models a harness last reported, for the sheet that opens before a session exists. */
+  onmodels: (harness: HarnessName) => Promise<ModelInfo[]>;
 } = $props();
 
 const installed = $derived(harnesses.filter((harness) => harness.installed));
+/** What the harness the form is on says it can do: the model picker is its `models` capability's. */
+const chosen = $derived(harnesses.find((item) => item.name === harness));
+const offersModels = $derived(chosen?.capabilities.includes("models") === true);
 
 let showForm = $state(false);
 let harness = $state<HarnessName>("");
 let cwd = $state("");
+let model = $state("");
+let models = $state<ModelInfo[]>([]);
 let busy = $state(false);
 let problem = $state<string | undefined>(undefined);
 
-
+/**
+ * The sheet asks for a harness's models when it opens on one. A harness nothing has run yet answers
+ * with nothing: the sheet then says the session will run that harness's own default, which is what
+ * it would have run anyway (ADR 0037).
+ */
+$effect(() => {
+  const wanted = harness;
+  if (!showForm || wanted === "" || !offersModels) return;
+  model = "";
+  models = [];
+  void onmodels(wanted).then(
+    (items) => {
+      if (harness === wanted && showForm) models = items;
+    },
+    () => {
+      if (harness === wanted) models = [];
+    },
+  );
+});
 
 async function submit(): Promise<void> {
   if (harness === "" || cwd === "") return;
   problem = undefined;
   busy = true;
   try {
-    await onspawn(harness, cwd);
+    await onspawn(harness, cwd, model === "" ? undefined : model);
     showForm = false;
     cwd = "";
+    model = "";
   } catch (caught) {
     problem = caught instanceof Error ? caught.message : String(caught);
   } finally {
@@ -87,6 +120,24 @@ async function submit(): Promise<void> {
           bind:value={cwd}
         />
       </label>
+      {#if offersModels}
+        {#if models.length > 0}
+          <label>
+            Model
+            <select data-testid="spawn-model" bind:value={model}>
+              <option value="">The harness's own default</option>
+              {#each models as item (item.value)}
+                <option value={item.value}>{item.label}</option>
+              {/each}
+            </select>
+          </label>
+        {:else}
+          <p class="default" data-testid="spawn-model-default">
+            No model list yet for this harness: the session starts on its own default, and the list
+            appears once one has run.
+          </p>
+        {/if}
+      {/if}
       {#if problem !== undefined}
         <p class="problem" data-testid="spawn-problem">{problem}</p>
       {/if}
@@ -199,6 +250,12 @@ async function submit(): Promise<void> {
     font-size: 0.8rem;
     color: var(--error);
     overflow-wrap: anywhere;
+  }
+
+  .default {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--quiet);
   }
 
   ul {

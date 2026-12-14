@@ -179,3 +179,24 @@ describe("a command", () => {
     expect(frames({ type: "resize", cols: 80, rows: 24 })).toBe("unsupported");
   });
 });
+
+describe("claude's model control", () => {
+  it("sends the switch as the companion's own request", () => {
+    const frames = claudeHarness.command({ type: "model", value: "opus" }, session);
+    expect(frames).toEqual([
+      { frame: { type: "request", id: "model", method: "setModel", params: { value: "opus" } } },
+    ]);
+  });
+
+  it("has no channel for a thinking level, and says so instead of pretending", () => {
+    expect(claudeHarness.command({ type: "thinking", level: "high" }, session)).toEqual({
+      unsupported: true,
+    });
+  });
+
+  it("asks the SDK for its list when the hub holds none", () => {
+    expect(claudeHarness.discover?.(session)).toEqual([
+      { frame: { type: "request", id: "models", method: "models", params: {} } },
+    ]);
+  });
+});

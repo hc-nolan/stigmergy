@@ -153,7 +153,11 @@ function handle(command: Json): void {
       respond(command, false, { error: "unknown model" });
       return;
     case "get_available_thinking_levels":
-      respond(command, true, { data: { levels: LEVELS } });
+      // Levels come from the model's own thinking map, so a model without one offers none — which
+      // is a different answer from "not asked", and the only way a caller can tell is an empty list.
+      respond(command, true, {
+        data: { levels: currentModel.id === "other-model" ? [] : LEVELS },
+      });
       return;
     case "set_thinking_level": {
       // A real pi clamps an unsupported level and reports the clamp, which is why a caller

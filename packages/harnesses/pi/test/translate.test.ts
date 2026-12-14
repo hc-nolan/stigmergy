@@ -1,4 +1,4 @@
-import type { RawChunk, RawRecord, SessionEvent } from "@stigmergy-dev/protocol";
+import type { LivePatch, RawChunk, RawRecord, SessionEvent } from "@stigmergy-dev/protocol";
 import { describe, expect, it } from "vitest";
 import {
   initialTranslateState,
@@ -25,6 +25,8 @@ function chunk(offset: number, value: RawRecord): RawChunk {
 interface Run {
   events: TranslatedEvent[];
   coalesce: string[][];
+  /** What each chunk said about the session itself, rather than about the conversation. */
+  lives: LivePatch[];
   /** The checkpoint each chunk left behind: what a resume would start from. */
   offsets: number[];
   state: TranslateState;
@@ -33,17 +35,22 @@ interface Run {
 function run(chunks: RawChunk[], state: TranslateState = initialTranslateState()): Run {
   const events: TranslatedEvent[] = [];
   const coalesce: string[][] = [];
+  const lives: LivePatch[] = [];
   const offsets: number[] = [];
   let current = state;
   for (const item of chunks) {
     const translation = translate(current, item);
     events.push(...translation.events);
     if (translation.coalesce !== undefined) coalesce.push(translation.coalesce);
+    if (translation.live !== undefined) lives.push(translation.live);
     offsets.push(translation.safeOffset);
     current = translation.state;
   }
-  return { events, coalesce, offsets, state: current };
+  return { events, coalesce, lives, offsets, state: current };
 }
+
+/** The last word on anything: what the session is, as the frames so far reported it. */
+const live = (lives: LivePatch[]): LivePatch => Object.assign({}, ...lives);
 
 const lines = (events: TranslatedEvent[]): SessionEvent[] => events.map((item) => item.event);
 const types = (events: TranslatedEvent[]): string[] => lines(events).map((event) => event.type);
@@ -785,5 +792,137 @@ describe("the rest of the log", () => {
       ),
     ];
     expect(run(chunks)).toEqual(run(chunks));
+  });
+});
+
+describe("what the agent says it is", () => {
+  it("reads the model list as the values the model command takes", () => {
+    const { lives, events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "models",
+          command: "get_available_models",
+          success: true,
+          data: {
+            models: [
+              { provider: "fake", id: "fake-model", name: "Fake Model" },
+              { provider: "fake", id: "other-model", name: "Other" },
+              { provider: "fake", name: "no id: not a choice" },
+            ],
+          },
+        }),
+      ),
+    ]);
+
+    expect(live(lives).models).toEqual([
+      { value: "fake/fake-model", label: "Fake Model", provider: "fake" },
+      { value: "fake/other-model", label: "Other", provider: "fake" },
+    ]);
+    // Picker contents are live state, not transcript lines (ADR 0037).
+    expect(events).toEqual([]);
+  });
+
+  it("keeps only the levels this build can offer, in its own order", () => {
+    const { lives } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "levels",
+          command: "get_available_thinking_levels",
+          success: true,
+          data: { levels: ["high", "medium", "off", "minimal"] },
+        }),
+      ),
+    ]);
+
+    expect(live(lives).thinkingLevels).toEqual(["off", "medium", "high"]);
+  });
+
+  it("reports the model and level a running session is on, from get_state", () => {
+    const { lives } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "state",
+          command: "get_state",
+          success: true,
+          data: { model: { provider: "fake", id: "other-model" }, thinkingLevel: "low" },
+        }),
+      ),
+    ]);
+
+    expect(live(lives)).toMatchObject({ model: "fake/other-model", thinkingLevel: "low" });
+  });
+
+  it("reports the model the agent settled on, not the one that was asked for", () => {
+    const { lives } = run([
+      chunk(
+        0,
+        record("in", { type: "set_model", id: "model", provider: "fake", modelId: "other-model" }),
+      ),
+      chunk(
+        40,
+        record("out", {
+          type: "response",
+          id: "model",
+          command: "set_model",
+          success: true,
+          data: { provider: "fake", id: "fake-model" },
+        }),
+      ),
+    ]);
+
+    expect(lives.at(-1)?.model).toBe("fake/fake-model");
+  });
+
+  it("takes the asked-for level when the agent records no change", () => {
+    // pi answers a level already in force with a bare success and no `thinking_level_changed`, so
+    // the ask, which is in the log, is the only word on it.
+    const { lives } = run([
+      chunk(0, record("in", { type: "set_thinking_level", id: "thinking", level: "high" })),
+      chunk(
+        40,
+        record("out", {
+          type: "response",
+          id: "thinking",
+          command: "set_thinking_level",
+          success: true,
+        }),
+      ),
+    ]);
+
+    expect(lives.at(-1)?.thinkingLevel).toBe("high");
+  });
+
+  it("follows the agent's own report of a level change", () => {
+    const { lives, events } = run([
+      chunk(40, record("out", { type: "thinking_level_changed", level: "low" })),
+    ]);
+
+    expect(lives.at(-1)?.thinkingLevel).toBe("low");
+    expect(types(events)).toEqual(["status"]);
+  });
+
+  it("says nothing about the model when a switch is refused", () => {
+    const { lives, events } = run([
+      chunk(0, record("in", { type: "set_thinking_level", id: "thinking", level: "xhigh" })),
+      chunk(
+        40,
+        record("out", {
+          type: "response",
+          id: "thinking",
+          command: "set_thinking_level",
+          success: false,
+          error: "no such level",
+        }),
+      ),
+    ]);
+
+    expect(live(lives).thinkingLevel).toBeUndefined();
+    expect(types(events)).toEqual(["notice"]);
   });
 });

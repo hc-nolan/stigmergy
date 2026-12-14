@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { initialTranslateState, piArgv, translate } from "@stigmergy-dev/harness-pi";
-import type { SessionEvent, SessionId, StoredEvent } from "@stigmergy-dev/protocol";
+import type { LivePatch, SessionEvent, SessionId, StoredEvent } from "@stigmergy-dev/protocol";
 import {
   FakeHost,
   fakePiEnv,
@@ -37,11 +37,18 @@ function kinds<T extends SessionEvent["type"]>(events: StoredEvent[], type: T): 
 class Commits {
   readonly events: StoredEvent[] = [];
   readonly batches: StoredEvent[][] = [];
+  /** What the same frames said about the session itself, batch by batch. */
+  readonly lives: LivePatch[] = [];
   #waiters: (() => void)[] = [];
 
-  readonly onCommit: CommitListener = (_sessionId: SessionId, events: StoredEvent[]): void => {
+  readonly onCommit: CommitListener = (
+    _sessionId: SessionId,
+    events: StoredEvent[],
+    live?: LivePatch,
+  ): void => {
     this.batches.push(events);
     this.events.push(...events);
+    if (live !== undefined) this.lives.push(live);
     for (const wake of this.#waiters.splice(0)) wake();
   };
 
@@ -360,4 +367,70 @@ describe("a message that was still streaming when the driver stopped", () => {
 
     expect(payloads(opened.log.page({ sessionId: opened.session.id }).events)).toEqual(before);
   }, 30_000);
+});
+
+describe("what the agent says about itself", () => {
+  it("hands the hub a live patch for a batch that stores no event", async () => {
+    // A picker's contents are not a transcript line: the answer to `get_available_models` reaches
+    // the server as live state, and the log gains nothing from it (ADR 0037).
+    const opened = await spawn();
+    const commits = new Commits();
+    drive(opened, commits.onCommit);
+
+    await input(opened, { type: "get_available_models", id: "models" });
+    await waitUntil(() => commits.lives.length > 0);
+
+    expect(commits.lives[0]?.models).toEqual([
+      { value: "fake/fake-model", label: "fake-model", provider: "fake" },
+      { value: "fake/other-model", label: "other-model", provider: "fake" },
+    ]);
+    expect(commits.events).toEqual([]);
+  });
+
+  it("reports the model and level a running session is on, as the agent has them", async () => {
+    const opened = await spawn();
+    const commits = new Commits();
+    drive(opened, commits.onCommit);
+
+    await input(opened, { type: "get_state", id: "state" });
+    await waitUntil(() => commits.lives.some((live) => live.model !== undefined));
+
+    expect(commits.lives.at(-1)).toMatchObject({
+      model: "fake/fake-model",
+      thinkingLevel: "high",
+    });
+  });
+});
+
+describe("a live patch while the checkpoint is pinned", () => {
+  it("delivers it without a commit, so an open dialog does not swallow it", async () => {
+    // A desk prompt pins the checkpoint at the frame it started on, and nothing is stored past it
+    // until the turn ends. The hub asks a session what it offers precisely when the operator opens
+    // it, which can be mid-turn — so a patch that rode no event would be dropped for good if the
+    // pinned path returned early (ADR 0038).
+    const opened = await spawn({
+      start: [
+        {
+          emit: {
+            type: "extension_ui_request",
+            id: "ui-desk",
+            method: "user_editor",
+            title: "Edit on the host's screen",
+          },
+        },
+      ],
+    });
+    const commits = new Commits();
+    const driver = drive(opened, commits.onCommit);
+    await commits.until((events) => kinds(events, "desk-prompt").length > 0);
+    const pinned = driver.committedOffset;
+
+    await input(opened, { type: "get_available_models", id: "models" });
+    await waitUntil(() => commits.lives.length > 0);
+
+    expect(commits.lives[0]?.models).toHaveLength(2);
+    // Nothing was stored for the answer, and the checkpoint did not move.
+    expect(commits.events).toHaveLength(1);
+    expect(driver.committedOffset).toBe(pinned);
+  });
 });

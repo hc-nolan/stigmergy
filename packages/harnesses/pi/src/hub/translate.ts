@@ -9,11 +9,15 @@
 // a tool call in it finishes more than one assistant message.
 
 import {
+  isThinkingLevel,
+  type LivePatch,
+  type ModelInfo,
   type RawChunk,
   type SessionEvent,
   type SessionStatus,
   type SubagentInfo,
   summarizeArgs,
+  THINKING_LEVELS,
   type TodoItem,
   type TranslatedEvent,
 } from "@stigmergy-dev/protocol";
@@ -53,6 +57,13 @@ export interface TranslateState {
    */
   desk?: readonly string[];
   deskAt?: number;
+  /**
+   * What the hub asked for on the way in, held until the reply says the agent took it. The reply
+   * carries pi's own view of the model, but a level it already had in force is reported by no frame
+   * at all — so the ask is remembered here rather than guessed from a silence (see `onInput`).
+   */
+  requestedModel?: string;
+  requestedLevel?: string;
 }
 
 export interface Translation {
@@ -60,6 +71,8 @@ export interface Translation {
   events: TranslatedEvent[];
   /** Message ids whose deltas the hub deletes with the events above (ADR 0024). */
   coalesce?: string[];
+  /** What the frames said about the session right now: its model, its level, what it offers. */
+  live?: LivePatch;
   /**
    * The raw offset a driver may persist for this chunk. Never inside a frame: when a part has
    * arrived and its frame has not, this is the offset that frame started at, so storing it here
@@ -88,6 +101,9 @@ export function translate(state: TranslateState, chunk: RawChunk): Translation {
     subagents: { ...state.subagents },
     desk: [...(state.desk ?? [])],
     deskAt: state.deskAt,
+    requestedModel: state.requestedModel,
+    requestedLevel: state.requestedLevel,
+    live: {},
     events: [],
     coalesce: [],
     safeOffset: chunk.next,
@@ -141,6 +157,9 @@ interface Draft {
   subagents: Record<string, string>;
   desk: string[];
   deskAt?: number | undefined;
+  requestedModel?: string | undefined;
+  requestedLevel?: string | undefined;
+  live: LivePatch;
   events: TranslatedEvent[];
   coalesce: string[];
   safeOffset: number;
@@ -155,10 +174,13 @@ function finish(draft: Draft): Translation {
     ...(Object.keys(draft.subagents).length === 0 ? {} : { subagents: draft.subagents }),
     ...(draft.desk.length === 0 ? {} : { desk: draft.desk }),
     ...(draft.deskAt === undefined ? {} : { deskAt: draft.deskAt }),
+    ...(draft.requestedModel === undefined ? {} : { requestedModel: draft.requestedModel }),
+    ...(draft.requestedLevel === undefined ? {} : { requestedLevel: draft.requestedLevel }),
   };
   return {
     state,
     events: draft.events,
+    ...(Object.keys(draft.live).length === 0 ? {} : { live: draft.live }),
     // An open message or an open desk prompt pins the checkpoint to where it started: everything the
     // driver stored from there on is what a resume is about to translate again (ADR 0027).
     safeOffset: Math.min(
@@ -213,6 +235,20 @@ function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
         event: { type: "message", id: `u${offset}`, role: "user", text },
       });
     }
+    return;
+  }
+
+  // A control the hub asked for: remembered until the reply, because pi records only a change.
+  if (type === "set_model") {
+    const modelId = str(record.modelId);
+    const provider = str(record.provider);
+    if (modelId !== undefined) {
+      draft.requestedModel = provider === undefined ? modelId : `${provider}/${modelId}`;
+    }
+    return;
+  }
+  if (type === "set_thinking_level") {
+    draft.requestedLevel = str(record.level);
     return;
   }
 
@@ -466,6 +502,7 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
     case "thinking_level_changed": {
       const level = str(record.level);
       if (level === undefined) return;
+      draft.live.thinkingLevel = level;
       draft.events.push({
         ts,
         event: { type: "status", status: draft.status, detail: `thinking level ${level}` },
@@ -487,18 +524,69 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
       // A refused command: the input is in the log, so the refusal has to be too, or the transcript
       // shows an operator message the agent never took.
       if (record.success === false) {
+        draft.requestedModel = undefined;
+        draft.requestedLevel = undefined;
         const error = str(record.error) ?? "the agent refused that";
         draft.events.push({ ts, event: { type: "notice", level: "warning", message: error } });
         return;
       }
-      // `get_session_stats` is the only reply that is part of the transcript: context pressure.
-      if (record.command !== "get_session_stats") return;
-      const used = (record.data as Json | undefined)?.contextUsage as Json | undefined;
-      const tokens = num(used?.tokens);
-      const window = num(used?.contextWindow);
-      if (tokens === undefined || window === undefined) return;
-      draft.events.push({ ts, event: { type: "context", used: tokens, window } });
-      return;
+      const data = record.data as Json | undefined;
+      switch (record.command) {
+        // `get_session_stats` is the one reply that is part of the transcript: context pressure.
+        case "get_session_stats": {
+          const used = data?.contextUsage as Json | undefined;
+          const tokens = num(used?.tokens);
+          const window = num(used?.contextWindow);
+          if (tokens === undefined || window === undefined) return;
+          draft.events.push({ ts, event: { type: "context", used: tokens, window } });
+          return;
+        }
+        // The rest say what the session is and what it can be: live state, not transcript rows.
+        case "get_available_models": {
+          const items = modelList(data?.models);
+          if (items.length > 0) draft.live.models = items;
+          return;
+        }
+        case "get_available_thinking_levels": {
+          const levels = levelList(data?.levels);
+          if (levels.length > 0) draft.live.thinkingLevels = levels;
+          return;
+        }
+        case "get_state": {
+          const model = str((data?.model as Json | undefined)?.id);
+          const provider = str((data?.model as Json | undefined)?.provider);
+          if (model !== undefined) {
+            draft.live.model = provider === undefined ? model : `${provider}/${model}`;
+          }
+          const level = str(data?.thinkingLevel);
+          if (level !== undefined) draft.live.thinkingLevel = level;
+          return;
+        }
+        case "set_model": {
+          // pi's own answer names the model it is on, which is the one that runs even when it is
+          // not the one asked for.
+          const model = str((data as Json | undefined)?.id);
+          const provider = str((data as Json | undefined)?.provider);
+          const reported =
+            model === undefined
+              ? undefined
+              : provider === undefined
+                ? model
+                : `${provider}/${model}`;
+          const settled = reported ?? draft.requestedModel;
+          if (settled !== undefined) draft.live.model = settled;
+          draft.requestedModel = undefined;
+          return;
+        }
+        case "set_thinking_level": {
+          // No frame carries a level that was already in force, so the ask is the report.
+          if (draft.requestedLevel !== undefined) draft.live.thinkingLevel = draft.requestedLevel;
+          draft.requestedLevel = undefined;
+          return;
+        }
+        default:
+          return;
+      }
     }
 
     default:
@@ -715,6 +803,39 @@ function str(value: unknown): string | undefined {
 
 function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * The models pi offers, as the picker reads them: `provider/id` is what `--model` takes and what
+ * the agent's `set_model` splits, so it is the value. Asking again is free, so an entry with no id
+ * is dropped rather than shown as a choice that cannot be made.
+ */
+function modelList(raw: unknown): ModelInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ModelInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const model = entry as Json;
+    const id = str(model.id);
+    const provider = str(model.provider);
+    if (id === undefined || provider === undefined) continue;
+    out.push({
+      value: `${provider}/${id}`,
+      label: str(model.name) ?? id,
+      provider,
+    });
+  }
+  return out;
+}
+
+/**
+ * The levels this model has, in the order the client offers them. A level outside the shared list
+ * is dropped: it is one this build would have no way to show or to send back.
+ */
+function levelList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const offered = new Set(raw.filter((level): level is string => isThinkingLevel(level)));
+  return THINKING_LEVELS.filter((level) => offered.has(level));
 }
 
 function clip(text: string): string {

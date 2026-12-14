@@ -121,3 +121,42 @@ describe("a request in flight when the hub goes away", () => {
     expect(client.error).toBe("bad token");
   });
 });
+
+describe("what a session's agent offers", () => {
+  it("keeps the options frame it is sent, per session", async () => {
+    const { client, socket } = await connected();
+    expect(client.options(SESSION)).toEqual({ models: [], thinkingLevels: [] });
+
+    socket.answer({
+      type: "options",
+      sessionId: SESSION,
+      models: [{ value: "fake/other-model", label: "Other" }],
+      thinkingLevels: ["off", "low"],
+    });
+    expect(client.options(SESSION)).toEqual({
+      models: [{ value: "fake/other-model", label: "Other" }],
+      thinkingLevels: ["off", "low"],
+    });
+    // A session this client has heard nothing about has no lists, and its pickers say so.
+    expect(client.options("box:22222222-2222-4222-8222-222222222222" as SessionId)).toEqual({
+      models: [],
+      thinkingLevels: [],
+    });
+  });
+
+  it("asks the hub for a harness's models, and keeps the answer for the sheet", async () => {
+    const { client, socket } = await connected();
+    const asking = client.models("pi");
+    const sent = JSON.parse(socket.sent.at(-1) ?? "{}") as { type?: string; harness?: string };
+    expect(sent).toMatchObject({ type: "models", harness: "pi" });
+
+    socket.answer({
+      type: "models",
+      id: (JSON.parse(socket.sent.at(-1) ?? "{}") as { id: number }).id,
+      items: [{ value: "fake/fake-model", label: "Fake" }],
+    });
+    await expect(asking).resolves.toEqual([{ value: "fake/fake-model", label: "Fake" }]);
+    expect(client.harnessModels("pi")).toEqual([{ value: "fake/fake-model", label: "Fake" }]);
+    expect(client.harnessModels("claude")).toEqual([]);
+  });
+});

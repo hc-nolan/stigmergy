@@ -69,10 +69,24 @@ test("opens the session on its newest page", async ({ page }) => {
   await expect(page.getByText("Hello world").last()).toBeVisible();
   await expect(page.getByText(seedPrompt(1), { exact: true })).toHaveCount(0);
 
-  // The controls are the ones this session's capabilities name: the abort it can do, and an honest
-  // line for the ones this build has no control for instead of a button that could not work.
+  // The controls are the ones this session's capabilities name: the abort it can do, the model and
+  // thinking level the agent listed, and a line saying so for the capabilities this build has no
+  // control for instead of a button that could not work.
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
-  await expect(page.getByTestId("reported-not-answerable")).toContainText("models");
+  await expect(page.getByTestId("reported-not-answerable")).toContainText("permissionModes");
+});
+
+test("fills the model and level pickers from what the agent reported", async ({ page }) => {
+  await openSession(page);
+
+  // The hub asked the live session what it offers when this page attached, so the pickers are the
+  // agent's own answer and the selection is the model the row says is running (ADR 0037). Nothing
+  // here switches the model: this hub is shared by the tests in the file.
+  const model = page.getByTestId("model-picker");
+  await expect(model).toBeVisible();
+  await expect(model.locator("option").first()).toHaveText(/fake-model|Fake/);
+  await expect(model).toHaveValue("fake/fake-model");
+  await expect(page.getByTestId("thinking-picker")).toBeVisible();
 });
 
 test("scrolls back to the first event", async ({ page }) => {

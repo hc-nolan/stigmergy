@@ -30,6 +30,9 @@ import {
   type HubFrame,
   type Inventory,
   isSessionId,
+  isThinkingLevel,
+  type LivePatch,
+  type ModelInfo,
   type Probe,
   placeEvent,
   type RelayInfo,
@@ -40,6 +43,7 @@ import {
   type SpawnContext,
   type SpawnRequest,
   type StoredEvent,
+  THINKING_LEVELS,
 } from "@stigmergy-dev/protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { adoptSessions, startDriver } from "./adopt.ts";
@@ -50,6 +54,7 @@ import type { Driver, RelayReader } from "./driver.ts";
 import { type EventLog, MAX_PAGE } from "./events.ts";
 import { DEFAULT_IDLE_CLOSE_MINUTES, type IdleCandidate, idleForClose } from "./idle.ts";
 import { inputParts } from "./input.ts";
+import { listModels, rememberModels } from "./models.ts";
 import {
   editQueued,
   enqueue,
@@ -68,6 +73,7 @@ import {
   MAX_LIST,
   type SessionRecord,
   setSessionMode,
+  setSessionModel,
   setSessionStatus,
   setUnread,
   touchSession,
@@ -100,7 +106,21 @@ export function sessionInfoOf(session: SessionRecord, harness: Harness | undefin
     // The mode the agent last reported, from the transcript's `mode` events. Its values belong to the
     // harness, so nothing here names one (ADR 0032).
     ...(session.mode === undefined ? {} : { mode: session.mode }),
+    // What the agent says it is running, not what a spawn asked for (ADR 0037).
+    ...(session.model === undefined ? {} : { model: session.model }),
+    ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
   };
+}
+
+/**
+ * What one session's agent says it offers, as this hub holds it: the lists, and which model's they
+ * are. Live state, in memory only, because the frames that produced it are in the raw log (ADR 0038).
+ */
+interface SessionOptions {
+  models: ModelInfo[];
+  thinkingLevels: string[];
+  /** The model whose levels these are, when the agent has said. Absent: it has not. */
+  model?: string;
 }
 
 /** How long a mode switch outranks what the agent reports, in ms (ADR 0032). */
@@ -236,6 +256,16 @@ class Hub implements HubServer {
   #inventory: Inventory | undefined;
   /** A mode this hub asked for and has not seen confirmed, by session (ADR 0032). */
   readonly #modeRequests = new Map<SessionId, { mode: string; until: number }>();
+  /**
+   * What each session's agent says it offers, by session: the models it can switch to and the
+   * thinking levels this model has. Live state, held in memory and rewritten whole, because the
+   * frames that produce it are in the raw log and a hub that attaches asks again (ADR 0037).
+   */
+  readonly #options = new Map<SessionId, SessionOptions>();
+  /** Sessions a discovery is on its way down to, so one attach sends the questions once. */
+  readonly #discovering = new Set<SessionId>();
+  /** Sessions that asked to be discovered again while one was in flight. */
+  readonly #discoverAgain = new Set<SessionId>();
   /** The installed harnesses the client may spawn, from that inventory. */
   #harnessList: HarnessInfo[] = [];
   /**
@@ -337,7 +367,7 @@ class Hub implements HubServer {
       log: this.#log,
       relay: this.#host,
       registry: this.#registry,
-      onCommit: (sessionId, events) => this.#onCommit(sessionId, events),
+      onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
     });
     // The idle sweep is off unless a window was asked for (ADR 0029). It looks far more often than
     // it acts, so a session that goes quiet is stopped promptly rather than on a coarse boundary.
@@ -538,6 +568,8 @@ class Hub implements HubServer {
         return this.#follow(connection, id, fields);
       case "spawn":
         return this.#spawn(connection, id, fields);
+      case "models":
+        return this.#models(connection, id, fields);
       case "unfollow": {
         const sessionId = fields.sessionId;
         if (!isSessionId(sessionId)) {
@@ -600,6 +632,14 @@ class Hub implements HubServer {
       );
       return;
     }
+    // A control's value is checked against what the agent said it offers, where the hub knows. An
+    // ask the agent would clamp or drop is refused here, in words, rather than travelling down and
+    // coming back as a notice (G13).
+    const refusal = this.#controlRefusal(sessionId, command);
+    if (refusal !== undefined) {
+      this.#send(connection, errorFrame(id, refusal.code, refusal.message));
+      return;
+    }
     // An answer is for a card this session raised and has not settled. Nothing else can be: the
     // agent holds no pending request with that id, so the words would travel down the relay and be
     // dropped without a trace (ADR 0030).
@@ -638,6 +678,50 @@ class Hub implements HubServer {
     // `ok` is the hub having taken the command, never the agent having carried it out: a refusal
     // the agent reports later arrives in the transcript as an event (ADR 0010).
     this.#send(connection, { type: "ok", id });
+  }
+
+  /**
+   * Why a control cannot be taken, or `undefined` when it can. A sent value of the wrong shape is
+   * the client's mistake; a level or model this session's agent does not list is one it would clamp
+   * or drop in silence — so either way the answer is a refusal the operator can read (G13).
+   */
+  #controlRefusal(
+    sessionId: SessionId,
+    command: ClientCommand,
+  ): { code: ClientErrorCode; message: string } | undefined {
+    if (command.type === "thinking") {
+      const level: unknown = command.level;
+      if (!isThinkingLevel(level)) {
+        return {
+          code: "bad-request",
+          message: `no thinking level ${JSON.stringify(level)}: this build has ${THINKING_LEVELS.join(", ")}`,
+        };
+      }
+      const levels = this.#options.get(sessionId)?.thinkingLevels ?? [];
+      if (levels.length > 0 && !levels.includes(level)) {
+        return {
+          code: "unsupported",
+          message: `this model has no thinking level ${JSON.stringify(level)} (it offers ${levels.join(", ")})`,
+        };
+      }
+      return undefined;
+    }
+    if (command.type === "model") {
+      const value: unknown = command.value;
+      if (typeof value !== "string" || value.length === 0) {
+        return { code: "bad-request", message: "a model switch names the model to switch to" };
+      }
+      const models = this.#options.get(sessionId)?.models ?? [];
+      if (models.length > 0 && !models.some((model) => model.value === value)) {
+        return {
+          code: "unsupported",
+          message: `${JSON.stringify(value)} is not a model this session offers (it offers ${models
+            .map((model) => model.value)
+            .join(", ")})`,
+        };
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -749,7 +833,7 @@ class Hub implements HubServer {
         relay: this.#host,
         registry: this.#registry,
         session,
-        onCommit: (sessionId, events) => this.#onCommit(sessionId, events),
+        onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
       });
       this.#drivers.set(session.id, driver);
       // The session is new to every client, not just the one that asked: broadcast the row whole.
@@ -820,6 +904,11 @@ class Hub implements HubServer {
     // The queue is live state, so a client that attaches is sent the whole of it (ADR 0029). Reading
     // a session is also what makes it read: an answer nobody had opened is opened by following it.
     this.#send(connection, this.#queueFrame(sessionId));
+    // What the agent offers is live state too, and the hub may hold none of it: a session adopted
+    // after a restart was translated before this process existed (ADR 0037). The empty frame tells
+    // the client to show the row's model rather than a picker it has no entries for.
+    this.#send(connection, this.#optionsFrame(sessionId));
+    if ((this.#options.get(sessionId)?.models.length ?? 0) === 0) void this.#discover(sessionId);
     if (session.unread) {
       setUnread(this.#db, sessionId, false);
       this.#broadcastSession(sessionId);
@@ -835,13 +924,47 @@ class Hub implements HubServer {
     if (followers.size === 0) this.#followers.delete(sessionId);
   }
 
+  /**
+   * The models a harness offers, for the new-session sheet. Answered from what that harness last
+   * reported: the sheet opens before there is a session to ask, and a catalog belongs to the
+   * installed agent rather than to the directory a session would run in (ADR 0037).
+   */
+  #models(connection: Connection, id: number, fields: Record<string, unknown>): void {
+    const harness = typeof fields.harness === "string" ? fields.harness : undefined;
+    if (harness === undefined || harness.length === 0) {
+      this.#send(connection, errorFrame(id, "bad-request", "a models request names a harness"));
+      return;
+    }
+    const items = listModels(this.#db, harness);
+    this.#send(connection, { type: "models", id, items });
+    // Nothing remembered yet: a session of that harness that is already running can answer, and
+    // the next open of the sheet will have it. The reply does not wait on that: a sheet that waits
+    // on a process is worse than a sheet that offers the harness's own default.
+    if (items.length === 0) this.#discoverHarness(harness);
+  }
+
+  /** Ask the newest live session of a harness what it offers, when there is one to ask. */
+  #discoverHarness(harness: string): void {
+    const candidate = listSessions(this.#db)
+      .filter(
+        (session) =>
+          session.harness === harness &&
+          (session.status === "idle" || session.status === "running"),
+      )
+      .at(-1);
+    if (candidate === undefined) return;
+    void this.#discover(candidate.id);
+  }
+
   // The driver's side ---------------------------------------------------------------------------
 
   /**
    * A driver's committed batch (ADR 0025), forwarded to the sessions' followers and then dropped:
-   * the log is where it lives, and nothing here keeps a second copy of it.
+   * the log is where it lives, and nothing here keeps a second copy of it. Whatever the same frames
+   * said about the session right now — its model, the levels it offers — is applied first, because
+   * that is live state a client reads off the row and the pickers (ADR 0037).
    */
-  #onCommit(sessionId: SessionId, events: StoredEvent[]): void {
+  #onCommit(sessionId: SessionId, events: StoredEvent[], live?: LivePatch): void {
     const followers = this.#followers.get(sessionId);
     if (followers !== undefined) {
       for (const connection of [...followers]) this.#deliver(connection, sessionId, events);
@@ -852,6 +975,7 @@ class Hub implements HubServer {
     // A card with no answer keeps a session out of the idle sweep, and is what a desk will sort on.
     this.#caughtUp.add(sessionId);
     this.#trackCards(sessionId, events);
+    if (live !== undefined) this.#applyLive(sessionId, live);
 
     let ended: SessionStatus | undefined;
     let mode: string | undefined;
@@ -880,6 +1004,95 @@ class Hub implements HubServer {
     // On `error` and `exited` the send is still attempted: the process may be there, and the
     // restore path is what makes a relay that is not harmless rather than lossy.
     void this.#drain(sessionId);
+  }
+
+  /**
+   * What the agent said about itself, applied to the row and broadcast. A model that changed is
+   * asked about again, because the thinking levels belong to it: a level list from the old model
+   * would be a control that offers settings this session cannot take, so it is dropped rather than
+   * kept until an answer that may never come — pi says nothing when a model has no levels at all.
+   */
+  #applyLive(sessionId: SessionId, live: LivePatch): void {
+    const session = getSession(this.#db, sessionId);
+    if (session === undefined) return;
+    const model = live.model === session.model ? undefined : live.model;
+    const level = live.thinkingLevel === session.thinkingLevel ? undefined : live.thinkingLevel;
+    if (model !== undefined || level !== undefined) {
+      setSessionModel(this.#db, sessionId, model, level);
+      this.#broadcastSession(sessionId);
+    }
+    const answered = live.models !== undefined || live.thinkingLevels !== undefined;
+    if (!answered && model === undefined) return;
+    const held = this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
+    // The lists belong to the model the agent answered on, so a change of model makes the levels
+    // this hub holds a statement about a model the session is no longer on.
+    const stale = model !== undefined && held.model !== undefined && held.model !== model;
+    const about = live.model ?? model ?? held.model ?? session.model;
+    const next: SessionOptions = {
+      models: live.models === undefined ? held.models : [...live.models],
+      thinkingLevels:
+        live.thinkingLevels !== undefined
+          ? [...live.thinkingLevels]
+          : stale
+            ? []
+            : held.thinkingLevels,
+      ...(about === undefined ? {} : { model: about }),
+    };
+    this.#options.set(sessionId, next);
+    if (!answered && !stale) return;
+    // The sheet reads this harness's list before there is a session to ask, so what a live one
+    // reports is also what the next spawn offers (ADR 0037).
+    if (next.models.length > 0) rememberModels(this.#db, session.harness, next.models);
+    this.#broadcastOptions(sessionId);
+    if (model !== undefined) void this.#discover(sessionId);
+  }
+
+  /**
+   * Ask a live session what it offers: its models, and the levels this model has. Sent when a client
+   * attaches to a session the hub holds no list for, and again when the model changes. A harness
+   * with no channel for it is not asked, and its lists simply stay empty (reported, not invented).
+   *
+   * A second ask while one is in flight is not dropped: the model-change one exists because the held
+   * lists are known wrong, so it is remembered and sent when the first finishes.
+   */
+  async #discover(sessionId: SessionId): Promise<void> {
+    if (this.#discovering.has(sessionId)) {
+      this.#discoverAgain.add(sessionId);
+      return;
+    }
+    const session = getSession(this.#db, sessionId);
+    if (session === undefined) return;
+    const harness = this.#registry.get(session.harness);
+    const discover = harness?.discover;
+    if (harness === undefined || discover === undefined) return;
+    const frames = discover(sessionInfoOf(session, harness));
+    if (!Array.isArray(frames) || frames.length === 0) return;
+    this.#discovering.add(sessionId);
+    try {
+      await this.#write(sessionId, frames);
+    } catch {
+      // A relay that is gone says so in the transcript; there is nothing to answer on this path.
+    } finally {
+      this.#discovering.delete(sessionId);
+      if (this.#discoverAgain.delete(sessionId)) void this.#discover(sessionId);
+    }
+  }
+
+  /** The lists this session's agent reported, as a client's pickers read them. Never stored: they
+   * come from the frames, and a hub that holds none asks again. */
+  #optionsFrame(sessionId: SessionId): HubFrame {
+    const held = this.#options.get(sessionId);
+    return {
+      type: "options",
+      sessionId,
+      models: held?.models ?? [],
+      thinkingLevels: held?.thinkingLevels ?? [],
+    };
+  }
+
+  #broadcastOptions(sessionId: SessionId): void {
+    const frame = this.#optionsFrame(sessionId);
+    for (const connection of this.#followers.get(sessionId) ?? []) this.#send(connection, frame);
   }
 
   /** One committed batch to one follower: every event it does not have, in `seq` order. */
@@ -1279,6 +1492,8 @@ const REQUIRED_CAPABILITY: Record<ClientCommand["type"], Capability | undefined>
   permission: "permissions",
   answer: "questions",
   mode: "permissionModes",
+  model: "models",
+  thinking: "thinkingLevels",
   input: undefined,
   key: undefined,
   resize: undefined,

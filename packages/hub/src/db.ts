@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -102,6 +102,25 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     // that attaches mid-session sees the chip the transcript's `mode` events last reported, and a
     // restart does not lose it.
     `alter table session add column mode text`,
+  ],
+  [
+    // What the agent says it is running: the model it resolved to, and the thinking level it is at.
+    // Live state on the row, for the same reason as the mode — the header says what runs, not what
+    // was asked for, and a client that attaches after a restart still sees it (ADR 0037).
+    `alter table session add column model text`,
+    `alter table session add column thinking_level text`,
+    // The models a harness last reported, for the new-session sheet, which opens before there is a
+    // session to ask. One list per harness, rewritten whole when the harness reports again: a
+    // slightly stale catalog beats no choice at all, and it is not history (G3).
+    `create table harness_model (
+       harness text not null,
+       position integer not null,
+       value text not null,
+       label text not null,
+       provider text,
+       resolved_model text,
+       primary key (harness, value)
+     ) strict`,
   ],
 ];
 

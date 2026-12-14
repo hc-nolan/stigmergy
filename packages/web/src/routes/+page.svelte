@@ -1,10 +1,11 @@
 <script lang="ts">
 // The one page. It holds the client, and it lays the session list and the open session out for a
 // phone first: one pane at a time, and both panes from a desk's width up.
-import type { Capability, ClientCommand, HarnessName } from "@stigmergy-dev/protocol";
+import type { Capability, ClientCommand, HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
 import Composer from "../lib/Composer.svelte";
 import { HubClient } from "../lib/hub.svelte.ts";
+import Options from "../lib/Options.svelte";
 import Queue from "../lib/Queue.svelte";
 import { buildRows } from "../lib/rows.ts";
 import SessionList from "../lib/SessionList.svelte";
@@ -22,12 +23,14 @@ const session = $derived(hub.sessions.find((held) => held.id === hub.opened));
 const transcript = $derived(hub.opened === undefined ? undefined : hub.transcript(hub.opened));
 const rows = $derived(transcript === undefined ? [] : buildRows(transcript.events));
 const queued = $derived(hub.opened === undefined ? [] : hub.queue(hub.opened));
+/** What the agent says it offers, for the pickers: empty until it has said, which is shown. */
+const options = $derived(hub.options(hub.opened));
 
 /**
  * What a harness offers that this build has no control for. It is shown as reported, not
  * answerable — never as a control that would send a command nothing can carry out.
  */
-const UNDRIVEN: readonly Capability[] = ["permissionModes", "thinkingLevels", "models"];
+const UNDRIVEN: readonly Capability[] = ["permissionModes"];
 const undriven = $derived(
   UNDRIVEN.filter((capability) => session?.capabilities.includes(capability) === true),
 );
@@ -68,9 +71,14 @@ async function steer(text: string): Promise<boolean> {
   return hub.command(sessionId, { type: "steer", text });
 }
 
-async function spawn(harness: HarnessName, cwd: string): Promise<void> {
-  const sessionId = await hub.spawn(harness, cwd);
+async function spawn(harness: HarnessName, cwd: string, model?: string): Promise<void> {
+  const sessionId = await hub.spawn(harness, cwd, model);
   await hub.open(sessionId);
+}
+
+/** The sheet's list, which the hub answers from what that harness last reported. */
+async function models(harness: HarnessName): Promise<ModelInfo[]> {
+  return hub.models(harness);
 }
 </script>
 
@@ -92,6 +100,7 @@ async function spawn(harness: HarnessName, cwd: string): Promise<void> {
       harnesses={hub.harnesses}
       onopen={(sessionId) => void hub.open(sessionId)}
       onspawn={spawn}
+      onmodels={models}
     />
   </div>
 
@@ -112,6 +121,14 @@ async function spawn(harness: HarnessName, cwd: string): Promise<void> {
           <button type="button" onclick={() => void command({ type: "abort" })}>Abort</button>
         {/if}
       </header>
+
+      <Options
+        {session}
+        models={options.models}
+        thinkingLevels={options.thinkingLevels}
+        onmodel={(value) => void command({ type: "model", value })}
+        onthinking={(level) => void command({ type: "thinking", level })}
+      />
 
       {#if undriven.length > 0}
         <p class="reported" data-testid="reported-not-answerable">

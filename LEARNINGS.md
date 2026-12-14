@@ -42,3 +42,14 @@ no user turn (#34). Both were branches on a direction or a record the fake never
 and both fell out in seconds of driving the app. A pure-function test proves the records it feeds;
 it cannot prove the ones nothing feeds. Run the harness end to end — `e2e/claude.spec.ts` plus the
 hub's fake-companion spawn test — before believing a translator is complete.
+
+## The e2e suite shares one hub, so a spec may not change the session it opens
+
+Conditions: `e2e/chat.spec.ts`, where every spec attaches to the same seeded session on one hub
+started by `scripts/serve-e2e.mjs`, across both viewports at once.
+
+A model switch added to one spec turned the model to one with no thinking levels, and the other
+viewport's spec then failed looking for the picker — a failure that reads like a missing control. A
+spec here can prove what the page shows and what a control sends; it cannot prove what a switch
+does to the session, because the next spec inherits it. Anything that mutates a session belongs in
+`packages/hub/test/server.test.ts`, which opens a fresh hub and session per test (#43).

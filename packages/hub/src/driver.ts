@@ -6,7 +6,13 @@
 // progress live in memory, the position lives on the session row, and a committed batch goes to
 // `onCommit` for the server to fan out and is then dropped.
 
-import type { HarnessTranslator, RawChunk, SessionId, StoredEvent } from "@stigmergy-dev/protocol";
+import type {
+  HarnessTranslator,
+  LivePatch,
+  RawChunk,
+  SessionId,
+  StoredEvent,
+} from "@stigmergy-dev/protocol";
 import type { EventLog } from "./events.ts";
 import type { SessionRecord } from "./sessions.ts";
 
@@ -26,8 +32,16 @@ export interface RelayReader {
   };
 }
 
-/** What the server subscribes to: every batch the log stored, in order. */
-export type CommitListener = (sessionId: SessionId, events: StoredEvent[]) => void;
+/**
+ * What the server subscribes to: every batch the log stored, in order, and whatever the same frames
+ * said about the session right now. A chunk can carry a live patch and no events at all — an agent
+ * answering what models it offers — which is why this is not the commit listener's event list.
+ */
+export type CommitListener = (
+  sessionId: SessionId,
+  events: StoredEvent[],
+  live: LivePatch | undefined,
+) => void;
 
 /** The `relay.read` a driver has in flight: its stream, its result, and its cancel. */
 type PendingRead = ReturnType<RelayReader["request"]>;
@@ -152,7 +166,16 @@ export class Driver {
     // carry events while the offset holds — a message streaming — and those are committed against
     // the checkpoint the message started at, so a resume replaces them (ADR 0027).
     const produced = translation.events.length > 0 || (translation.coalesce?.length ?? 0) > 0;
-    if (!produced && translation.safeOffset <= this.#committed) return;
+    if (!produced && translation.safeOffset <= this.#committed) {
+      // Nothing stored and nowhere to move the checkpoint, because an open message or desk prompt
+      // pins it. What the frames said about the session itself is still true right now, and it is
+      // the hub's own attach that asks for it mid-turn, so a patch is delivered without a commit:
+      // the next replay derives the same patch from the same frames (ADR 0038).
+      if (translation.live !== undefined) {
+        this.#onCommit?.(this.sessionId, [], translation.live);
+      }
+      return;
+    }
     if (translation.safeOffset < this.#committed) {
       throw new Error(
         `the ${this.sessionId} translator moved its checkpoint backwards: ${translation.safeOffset} < ${this.#committed}`,
@@ -165,7 +188,10 @@ export class Driver {
     });
     this.#committed = translation.safeOffset;
     // A batch that stored nothing — every event in it was a delta this commit coalesced away, or
-    // the chunk carried only a fire-and-forget frame — has nothing to fan out.
-    if (stored.length > 0) this.#onCommit?.(this.sessionId, stored);
+    // the chunk carried only a fire-and-forget frame — still has something to say when the frames
+    // answered what the agent offers: that is live state, not a transcript line.
+    if (stored.length > 0 || translation.live !== undefined) {
+      this.#onCommit?.(this.sessionId, stored, translation.live);
+    }
   }
 }
