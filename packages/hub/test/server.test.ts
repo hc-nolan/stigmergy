@@ -1479,6 +1479,48 @@ describe("a harness with a companion", () => {
     );
   }, 30_000);
 
+  it("asks the companion what it offers, and reports the model the SDK resolved", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+
+    // Following asks the companion, because the hub holds no list for a session it has just
+    // started. The companion answers from the SDK; the row takes the model the CLI reports.
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "options" && frame.sessionId === sessionId && frame.models.length > 0,
+      ),
+    );
+    expect(
+      wire
+        .of("options")
+        .at(-1)
+        ?.models.map((model) => model.value),
+    ).toEqual(["default", "fake-opus"]);
+
+    // The CLI reports the model it resolved on the first turn, not at startup.
+    wire.send({ type: "command", id: 3, sessionId, command: { type: "prompt", text: "hello" } });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.model !== undefined),
+    );
+    expect(wire.of("session").at(-1)?.session).toMatchObject({
+      harness: "claude",
+      model: "fake-sonnet",
+    });
+    // No levels: the companion enumerates models, not the effort each one takes.
+    expect(wire.of("options").at(-1)?.thinkingLevels).toEqual([]);
+  }, 30_000);
+
   it("installs it once for a second session, because a hash is immutable", async () => {
     const opened = await open({
       spawn: false,

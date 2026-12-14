@@ -76,19 +76,17 @@ test("opens the session on its newest page", async ({ page }) => {
   await expect(page.getByTestId("reported-not-answerable")).toContainText("permissionModes");
 });
 
-test("offers the model and level the agent listed, and sends a switch", async ({ page }) => {
+test("fills the model and level pickers from what the agent reported", async ({ page }) => {
   await openSession(page);
 
-  // The hub asks the live session what it offers when a client attaches, so the pickers are filled
-  // from the agent's own answer rather than from a list the client carries (ADR 0037).
+  // The hub asked the live session what it offers when this page attached, so the pickers are the
+  // agent's own answer and the selection is the model the row says is running (ADR 0037). Nothing
+  // here switches the model: this hub is shared by the tests in the file.
   const model = page.getByTestId("model-picker");
   await expect(model).toBeVisible();
   await expect(model.locator("option").first()).toHaveText(/fake-model|Fake/);
+  await expect(model).toHaveValue("fake/fake-model");
   await expect(page.getByTestId("thinking-picker")).toBeVisible();
-
-  await model.selectOption("fake/other-model");
-  // The row says what the agent reports it settled on, not what was asked for.
-  await expect(model).toHaveValue("fake/other-model");
 });
 
 test("scrolls back to the first event", async ({ page }) => {
