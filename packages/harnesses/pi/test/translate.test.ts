@@ -228,6 +228,39 @@ describe("a turn", () => {
     ]);
   });
 
+  it("carries the cached prompt tokens, which the plain counts would hide", () => {
+    const { events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: "ok",
+            usage: {
+              input: 2,
+              output: 19,
+              cacheRead: 18570,
+              cacheWrite: 0,
+              cost: { total: 0.0391 },
+            },
+          },
+        }),
+      ),
+    ]);
+
+    // pi reports them separately, so the protocol's row can show them without a harness's name
+    // anywhere in the client (STIG-88): `input` alone is the cheap part of a cached session.
+    expect(lines(events).find((event) => event.type === "usage")).toEqual({
+      type: "usage",
+      input: 2,
+      output: 19,
+      cacheRead: 18570,
+      cacheWrite: 0,
+      costUsd: 0.0391,
+    });
+  });
+
   it("does not store the agent's echo of the user's message", () => {
     const { events } = run([
       chunk(0, record("out", { type: "message_start", message: { role: "user", content: "hi" } })),

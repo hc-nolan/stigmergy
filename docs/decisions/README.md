@@ -41,6 +41,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0034](0034-the-sdk-is-installed-once-per-host.md)   | The Agent SDK is installed once per host, and the probe answers for it |
 | [0035](0035-compression-runs-on-the-hub.md)          | Compression runs on the hub, and the provider key stays the host's     |
 | [0036](0036-pis-questions-wait-for-the-extension.md) | Pi's `questions` waits for the extension channel                       |
+| [0037](0037-a-usage-row-is-priced-by-its-turn.md)    | A usage row is priced by its own turn, and called an estimate          |
 
 New records copy this shape:
 

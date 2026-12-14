@@ -8,6 +8,22 @@ import QuestionCard from "./QuestionCard.svelte";
 import type { Row } from "./rows.ts";
 
 let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void } = $props();
+
+/** A token count a footer can hold: exact under a thousand, one decimal up to 99.9k, then whole
+ * thousands. */
+function tokens(count: number): string {
+  if (count < 1000) return String(count);
+  const thousands = count / 1000;
+  return `${thousands < 100 ? thousands.toFixed(1).replace(/\.0$/, "") : String(Math.round(thousands))}k`;
+}
+
+/**
+ * A cost, at the resolution the harness reports it in. A figure too small for four decimals says
+ * so rather than reading as free.
+ */
+function dollars(usd: number): string {
+  return usd > 0 && usd < 0.0001 ? "<$0.0001" : `$${usd.toFixed(4)}`;
+}
 </script>
 
 {#if row.type === "message"}
@@ -86,11 +102,28 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
 {:else if row.type === "raw"}
   <pre class="row raw" data-testid="row-raw">{row.text}</pre>
 {:else if row.type === "usage"}
-  <p class="row footer">
+  <!-- Money here is the harness's arithmetic over the usage it reported, so it is shown as an
+       estimate: a proxy between the agent and the provider can make it differ from the bill. The
+       cache counts are spelled out because a `title` holding a legend never opens on a phone. -->
+  <p
+    class="row footer"
+    data-testid="row-usage"
+    title={row.costUsd === undefined && row.sessionUsd === undefined
+      ? undefined
+      : "Estimated from the usage the agent reported, not a bill"}
+  >
     usage
-    {#if row.input !== undefined}· in {row.input}{/if}
-    {#if row.output !== undefined}· out {row.output}{/if}
-    {#if row.costUsd !== undefined}· ${row.costUsd.toFixed(4)}{/if}
+    {#if row.input !== undefined}· in {tokens(row.input)}{/if}
+    {#if row.output !== undefined}· out {tokens(row.output)}{/if}
+    {#if row.cacheRead !== undefined || row.cacheWrite !== undefined}
+      · cache
+      {#if row.cacheRead !== undefined}{tokens(row.cacheRead)} read{/if}
+      {#if row.cacheWrite !== undefined}· {tokens(row.cacheWrite)} written{/if}
+    {/if}
+    {#if row.costUsd !== undefined}· est. {dollars(row.costUsd)}{/if}
+    {#if row.sessionUsd !== undefined}
+      · {row.costUsd === undefined ? "est. " : ""}session {dollars(row.sessionUsd)}
+    {/if}
   </p>
 {:else if row.type === "context"}
   <p class="row footer">context · {row.used} of {row.window} tokens</p>

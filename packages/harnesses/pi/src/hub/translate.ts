@@ -675,13 +675,27 @@ function usageOf(value: unknown): Extract<SessionEvent, { type: "usage" }> | und
   const usage = value as Json;
   const input = num(usage.input);
   const output = num(usage.output);
-  if (input === undefined && output === undefined) return undefined;
+  // The cached prompt tokens, which pi reports separately: on a long session they are most of what
+  // was spent.
+  const cacheRead = num(usage.cacheRead);
+  const cacheWrite = num(usage.cacheWrite);
+  if (
+    input === undefined &&
+    output === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined
+  ) {
+    return undefined;
+  }
   const cost = usage.cost as Json | undefined;
   const costUsd = num(cost?.total);
   return {
     type: "usage",
     ...(input === undefined ? {} : { input }),
     ...(output === undefined ? {} : { output }),
+    ...(cacheRead === undefined ? {} : { cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWrite }),
+    // pi's per-message cost, not a session total: it is what this message's own frame said.
     ...(costUsd === undefined ? {} : { costUsd }),
   };
 }

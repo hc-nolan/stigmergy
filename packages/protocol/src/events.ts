@@ -79,7 +79,33 @@ export type SessionEvent =
   | { type: "desk-prompt"; id: string; kind: DeskPromptKind; title?: string }
   | { type: "desk-prompt-closed"; id: string }
   | { type: "raw"; stream: "stdout" | "stderr"; text: string }
-  | { type: "usage"; input?: number; output?: number; costUsd?: number }
+  /**
+   * What one turn, or one message, consumed, as the harness reported it. Nothing here is worked out
+   * across frames: a reader sums tokens itself rather than reading a translator's sum, because a
+   * translator's sum is a value a rebuilt translator could not recover (ADR 0027). A cumulative
+   * figure a harness reports is a different thing — it spans the session and is the harness's own.
+   *
+   * `input` and `output` are the prompt and completion tokens; `cacheRead` and `cacheWrite` are the
+   * prompt tokens served from, and written to, the provider's cache. The cached ones are most of a
+   * long session's cost and are reported separately, so a row that showed only `input` would show
+   * the cheap part. A harness that does not report them leaves them out.
+   *
+   * `costUsd` is the cost of what this event covers. `sessionCostUsd` is a running total for the
+   * session, which a harness that reports one makes cumulative: a reader takes one row's cost by
+   * subtracting the previous `sessionCostUsd` it holds, and shows no price for the earliest one it
+   * holds. Both are the harness's own arithmetic over the usage it reported, not a bill — a proxy
+   * between the harness and the provider can make the two differ — so a client shows them as
+   * estimates.
+   */
+  | {
+      type: "usage";
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      costUsd?: number;
+      sessionCostUsd?: number;
+    }
   /** Tokens in the model's context window right now, out of `window`. */
   | { type: "context"; used: number; window: number }
   /**

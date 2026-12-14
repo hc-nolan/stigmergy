@@ -51,7 +51,18 @@ export type Row =
   | { key: string; type: "notice"; level: "info" | "warning" | "error"; message: string }
   | { key: string; type: "status"; status: SessionStatus; detail?: string }
   | { key: string; type: "raw"; stream: "stdout" | "stderr"; text: string }
-  | { key: string; type: "usage"; input?: number; output?: number; costUsd?: number }
+  | {
+      key: string;
+      type: "usage";
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      /** The estimated cost of this row, when the events held let it be worked out. */
+      costUsd?: number;
+      /** The session's estimated cost through this row, when the harness reports a running one. */
+      sessionUsd?: number;
+    }
   | { key: string; type: "context"; used: number; window: number }
   | { key: string; type: "limits"; provider: string };
 
@@ -87,6 +98,13 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
   /** The row shown for each repeating notice id: only the newest copy survives. */
   const notices = new Map<string, string>();
   const dropped = new Set<string>();
+  /**
+   * The newest cumulative cost a usage event reported, so the next one can say what it added. A
+   * harness that reports a running total is differenced here rather than in its translator: the
+   * translator holds no value across frames (ADR 0027), and this fold sees the events in `seq`
+   * order whichever page they arrived on.
+   */
+  let sessionUsd: number | undefined;
 
   for (const event of events) {
     const key = String(event.seq);
@@ -225,12 +243,22 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
         break;
       }
       case "usage": {
+        const reported = event.sessionCostUsd;
+        const costUsd =
+          event.costUsd ??
+          (reported === undefined || sessionUsd === undefined ? undefined : reported - sessionUsd);
+        if (reported !== undefined) sessionUsd = reported;
         rows.push({
           key,
           type: "usage",
           ...(event.input === undefined ? {} : { input: event.input }),
           ...(event.output === undefined ? {} : { output: event.output }),
-          ...(event.costUsd === undefined ? {} : { costUsd: event.costUsd }),
+          ...(event.cacheRead === undefined ? {} : { cacheRead: event.cacheRead }),
+          ...(event.cacheWrite === undefined ? {} : { cacheWrite: event.cacheWrite }),
+          // A negative difference is not a price: a harness that restarts its session reports a
+          // lower total than the one before it.
+          ...(costUsd === undefined || costUsd < 0 ? {} : { costUsd }),
+          ...(reported === undefined ? {} : { sessionUsd: reported }),
         });
         break;
       }
