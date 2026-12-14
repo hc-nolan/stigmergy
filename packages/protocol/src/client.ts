@@ -16,7 +16,7 @@ export type ClientCommand =
   | { type: "queueRemove"; id: string }
   /**
    * Send a waiting message now instead of after the turn. It leaves the queue and goes down as a
-   * `prompt`, which interrupts the turn in flight; with no turn in flight it is simply the next one.
+   * `steer`, the one command both harnesses implement as an interrupt (ADR 0029).
    */
   | { type: "queueSteer"; id: string }
   | { type: "abort" }

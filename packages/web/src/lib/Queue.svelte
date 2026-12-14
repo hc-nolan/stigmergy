@@ -73,6 +73,8 @@ async function save(item: QueuedMessage): Promise<void> {
             </p>
             <div class="actions">
               {#if actions.steer}
+                <!-- Offered without a client-side image check: the hub refuses a steer that carries
+                     one and says so in the problem line, which is where every other "cannot" lands. -->
                 <button
                   type="button"
                   data-testid="queue-send-now"

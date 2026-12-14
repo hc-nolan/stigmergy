@@ -257,6 +257,47 @@ test("queues what is typed during a turn, and edits or drops it", async ({ page 
   expect(problems).toEqual([]);
 });
 
+test("interrupts the turn when the composer is told to send now", async ({ page }, testInfo) => {
+  // It spawns a session, which the shared hub keeps for whatever runs next: the wide project only,
+  // and it settles its own turn before it finishes.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  const problems = watch(page);
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  await form.getByTestId("cwd-input").fill(process.cwd());
+  await form.getByTestId("spawn-button").click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  // A turn in flight: the fake pi stops on its permission card.
+  const composer = page.getByTestId("composer");
+  await composer.fill(`${typed(testInfo.project.name)} first`);
+  await composer.press("Enter");
+  await expect(page.getByTestId("permission-card").last()).toBeVisible();
+
+  // While it runs the plain send says it queues, and pi's `steer` earns the interrupt beside it.
+  await expect(page.getByTestId("send")).toHaveText("Queue");
+  const steer = page.getByTestId("composer-steer");
+  await expect(steer).toBeVisible();
+
+  // The modifier sends now: the words reach the agent rather than the queue.
+  const now = `${typed(testInfo.project.name)} send now`;
+  await composer.fill(now);
+  await composer.press("Control+Enter");
+  await expect(page.getByTestId("message-user").filter({ hasText: now })).toHaveCount(1);
+  await expect(page.getByTestId("queue")).toHaveCount(0);
+  await expect(composer).toHaveValue("");
+
+  // Settle the turn, so the session is not left running for whatever runs after this.
+  const card = page.getByTestId("permission-card").last();
+  await card.getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+  expect(problems).toEqual([]);
+});
+
 test("renders an agent's markdown, and refuses a link it should not follow", async ({
   page,
 }, testInfo) => {

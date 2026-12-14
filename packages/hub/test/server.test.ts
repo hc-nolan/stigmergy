@@ -234,6 +234,23 @@ async function untilLogged(
   );
 }
 
+/**
+ * The last frame the hub wrote to the agent, read back from the raw log it wrote it to. The
+ * transcript cannot tell a steer from a follow-up — both put the operator's words in the log and
+ * leave the turn running — so a test about which one the agent was given has to read the frame.
+ */
+function lastInFrame(logPath: string): unknown {
+  const lines = readFileSync(logPath, "utf8")
+    .split("\n")
+    .filter((line) => line !== "");
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const record = JSON.parse(lines[index] ?? "{}") as RawRecord;
+    if (!("dir" in record) || record.dir !== "in" || record.more === true) continue;
+    return JSON.parse(record.data);
+  }
+  return undefined;
+}
+
 /** Wait for something that happens off the wire, in a loop of the hub's own. */
 async function untilTrue(test: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 1000; attempt += 1) {
@@ -647,7 +664,8 @@ describe("the operator's queue", () => {
     const item = wire.of("queue").at(-1)?.items[0];
     expect(item?.text).toBe("go now");
 
-    // `steer` is pi's, so the hub takes the command and writes the prompt while the turn runs.
+    // A send-now is the `steer` both harnesses implement, not a prompt: pi refuses a bare prompt
+    // while it streams, so the transcript must show the words and no refusal beside them.
     wire.send({
       type: "command",
       id: 4,
@@ -659,6 +677,12 @@ describe("the operator's queue", () => {
       kinds(events, "message").some((event) => event.role === "user" && event.text === "go now"),
     );
     expect(wire.of("queue").at(-1)?.items).toEqual([]);
+    // The frame, not the transcript: a follow-up writes the same user message and leaves the turn
+    // running, so only the frame the agent was given says which of the two this was.
+    expect(lastInFrame(opened.host.logPath(opened.session.id))).toEqual({
+      type: "steer",
+      message: "go now",
+    });
 
     // The same item, again: it is gone, and the hub says so rather than answering `ok`.
     wire.send({
@@ -669,6 +693,65 @@ describe("the operator's queue", () => {
     });
     await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 5));
     expect(wire.of("error").at(-1)?.error.code).toBe("not-found");
+
+    // Read the transcript only once the turn has ended: a send-now written as a bare prompt is one
+    // pi refuses while it streams, and that refusal is a notice in the log, arriving after the
+    // words the client drew from its own frame.
+    wire.send({
+      type: "command",
+      id: 6,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await untilTrue(() => getSession(opened.db, opened.session.id)?.status !== "running");
+    const events = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+    expect(kinds(events, "notice")).toEqual([]);
+    expect(
+      kinds(events, "message").filter((event) => event.role === "user" && event.text === "go now"),
+    ).toHaveLength(1);
+  }, 30_000);
+
+  it("keeps a message with an image waiting, since a steer carries only words", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "first" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: {
+        type: "prompt",
+        text: "look at this",
+        images: [{ data: "aGk=", mimeType: "image/png" }],
+      },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 4));
+    const item = wire.of("queue").at(-1)?.items[1];
+    expect(item?.images).toBe(1);
+
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId: opened.session.id,
+      command: { type: "queueSteer", id: item?.id as string },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 5));
+    expect(wire.of("error").at(-1)?.error.code).toBe("unsupported");
+    // Back where they were, images and all: nothing was sent, nothing was dropped, and the two are
+    // in the order they were typed — a refusal is not an excuse to move a message to the head.
+    expect(wire.of("queue").at(-1)?.items).toEqual([
+      expect.objectContaining({ text: "first" }),
+      expect.objectContaining({ text: "look at this", images: 1 }),
+    ]);
   }, 30_000);
 });
 

@@ -1,15 +1,26 @@
 <script lang="ts">
 // The one control every session has: a prompt. `ok` means the hub took it, not that the agent
 // replied (ADR 0010) — the answer arrives in the transcript, which is the only place to look.
+import type { Capability } from "@stigmergy-dev/protocol";
+import { composerActions } from "./composer.ts";
+
 let {
   onsend,
+  onsteer,
+  capabilities = [],
   disabled = false,
   busy = false,
-}: { onsend: (text: string) => Promise<boolean>; disabled?: boolean; busy?: boolean } = $props();
+}: {
+  onsend: (text: string) => Promise<boolean>;
+  onsteer: (text: string) => Promise<boolean>;
+  capabilities?: readonly Capability[];
+  disabled?: boolean;
+  busy?: boolean;
+} = $props();
 
 // While a turn is in flight the hub holds what is typed until it ends (ADR 0029), so the box says
-// so rather than looking like it dropped the words.
-const hint = $derived(busy ? "Message the agent — it waits for this turn to end" : "Message the agent");
+// so rather than looking like it dropped the words; the second button interrupts instead.
+const actions = $derived(composerActions(busy, capabilities));
 
 let text = $state("");
 let sending = $state(false);
@@ -23,14 +34,30 @@ async function send(): Promise<void> {
   sending = false;
 }
 
+/** The same words, sent now: the turn in flight is interrupted and this goes in after it. */
+async function steer(): Promise<void> {
+  const prompt = text.trim();
+  if (prompt === "" || sending || !actions.steer) return;
+  sending = true;
+  if (await onsteer(prompt)) text = "";
+  sending = false;
+}
+
 function submit(event: SubmitEvent): void {
   event.preventDefault();
   void send();
 }
 
 function onkeydown(event: KeyboardEvent): void {
-  // Enter sends, Shift+Enter is a new line: the composer is a message box, not a document.
-  if (event.key !== "Enter" || event.shiftKey) return;
+  // Enter sends, Shift+Enter is a new line: the composer is a message box, not a document. The
+  // interrupt is the platform's own modifier, so a keyboard has it without a pointer (ADR 0029).
+  if (event.key !== "Enter") return;
+  if (event.metaKey || event.ctrlKey) {
+    event.preventDefault();
+    void steer();
+    return;
+  }
+  if (event.shiftKey) return;
   event.preventDefault();
   void send();
 }
@@ -40,14 +67,25 @@ function onkeydown(event: KeyboardEvent): void {
   <textarea
     aria-label="Message the agent"
     data-testid="composer"
-    placeholder={hint}
+    placeholder={actions.hint}
     rows="2"
     bind:value={text}
     {onkeydown}
   ></textarea>
   <button type="submit" data-testid="send" disabled={disabled || sending || text.trim() === ""}>
-    Send
+    {actions.submitLabel}
   </button>
+  {#if actions.steer}
+    <button
+      type="button"
+      data-testid="composer-steer"
+      title="Interrupt this turn and send now"
+      disabled={disabled || sending || text.trim() === ""}
+      onclick={() => void steer()}
+    >
+      Send now
+    </button>
+  {/if}
 </form>
 
 <style>
