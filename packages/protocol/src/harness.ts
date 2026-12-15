@@ -11,7 +11,7 @@ import type { SessionEvent } from "./events.ts";
 import type { Inventory, Probe, RawChunk, RelaySpec } from "./hostd.ts";
 import type { HarnessName, SessionInfo } from "./session.ts";
 import type { SessionId } from "./session-id.ts";
-import type { ModelInfo } from "./shapes.ts";
+import type { CommandInfo, ModelInfo } from "./shapes.ts";
 
 /** What a harness asks hostd to run for a new session. */
 export interface SpawnRequest {
@@ -63,6 +63,8 @@ export interface LivePatch {
   thinkingLevel?: string;
   models?: readonly ModelInfo[];
   thinkingLevels?: readonly string[];
+  /** The slash commands the agent takes, for the composer to complete. */
+  commands?: readonly CommandInfo[];
 }
 
 /** One chunk's worth of translation: what it produced, and where translation may restart. */
@@ -140,8 +142,8 @@ export interface Harness {
   /** The frames that carry a command, or `unsupported` when this harness has no channel for it. */
   command(cmd: ClientCommand, session: SessionInfo): CommandFrames;
   /**
-   * The frames that ask the agent what it offers — its models, and the thinking levels the model it
-   * is on has — or `unsupported` when it has no channel for that. The hub sends these to a session
+   * The frames that ask the agent what it offers — its models, the thinking levels the model it is
+   * on has, and its slash commands — or `unsupported` when it has no channel for that. The hub sends these to a session
    * whose lists it does not hold, and again when the model changes, because the levels belong to
    * the model. Absent on a harness whose capabilities claim neither.
    */

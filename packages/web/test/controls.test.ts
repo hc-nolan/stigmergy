@@ -22,7 +22,6 @@ describe("the capability account", () => {
       "permissionModes",
       "fork",
       "resume",
-      "slashCommands",
       "images",
       "subagents",
       "usageLimits",

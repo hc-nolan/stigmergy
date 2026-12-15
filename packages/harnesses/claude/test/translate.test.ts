@@ -716,6 +716,37 @@ describe("what claude says it is", () => {
     expect(events).toEqual([]);
   });
 
+  it("reads the SDK's command list for the composer, names without their slash", () => {
+    const { lives, events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "commands",
+          ok: true,
+          result: [
+            { name: "review", description: "Review the diff", argumentHint: "[pr]" },
+            { name: "/compact", description: "", argumentHint: "" },
+            { description: "no name: not a command" },
+          ],
+        }),
+      ),
+    ]);
+
+    expect(live(lives).commands).toEqual([
+      { name: "review", description: "Review the diff", argumentHint: "[pr]" },
+      { name: "compact" },
+    ]);
+    expect(events).toEqual([]);
+  });
+
+  it("takes an empty command list as the answer, so a list that emptied does not linger", () => {
+    const { lives } = run([
+      chunk(0, record("out", { type: "response", id: "commands", ok: true, result: [] })),
+    ]);
+    expect(live(lives).commands).toEqual([]);
+  });
+
   it("takes a model switch as done when the companion says ok, and drops it when refused", () => {
     const asked = chunk(
       0,

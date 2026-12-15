@@ -194,9 +194,10 @@ describe("claude's model control", () => {
     });
   });
 
-  it("asks the SDK for its list when the hub holds none", () => {
+  it("asks the SDK for its models and its commands when the hub holds none", () => {
     expect(claudeHarness.discover?.(session)).toEqual([
       { frame: { type: "request", id: "models", method: "models", params: {} } },
+      { frame: { type: "request", id: "commands", method: "commands", params: {} } },
     ]);
   });
 });

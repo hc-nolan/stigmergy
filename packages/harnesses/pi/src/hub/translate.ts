@@ -9,6 +9,7 @@
 // a tool call in it finishes more than one assistant message.
 
 import {
+  type CommandInfo,
   isThinkingLevel,
   type LivePatch,
   type ModelInfo,
@@ -552,6 +553,10 @@ function onOut(draft: Draft, record: Json, ts: number, offset: number): void {
           if (levels.length > 0) draft.live.thinkingLevels = levels;
           return;
         }
+        case "get_commands": {
+          if (Array.isArray(data?.commands)) draft.live.commands = commandList(data.commands);
+          return;
+        }
         case "get_state": {
           const model = str((data?.model as Json | undefined)?.id);
           const provider = str((data?.model as Json | undefined)?.provider);
@@ -823,6 +828,28 @@ function modelList(raw: unknown): ModelInfo[] {
       value: `${provider}/${id}`,
       label: str(model.name) ?? id,
       provider,
+    });
+  }
+  return out;
+}
+
+/**
+ * pi's command entries as the composer completes them: its extension commands, prompt templates
+ * and skills, with `source` saying which. A name is stored without its slash.
+ */
+function commandList(raw: readonly unknown[]): CommandInfo[] {
+  const out: CommandInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const command = entry as Json;
+    const name = str(command.name)?.replace(/^\//, "");
+    if (name === undefined || name.length === 0) continue;
+    const description = str(command.description);
+    const source = str(command.source);
+    out.push({
+      name,
+      ...(description === undefined || description === "" ? {} : { description }),
+      ...(source === undefined || source === "" ? {} : { source }),
     });
   }
   return out;

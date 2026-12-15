@@ -12,6 +12,7 @@
 // `host_exit`. A record this build does not know becomes one named notice — reported, not invented.
 
 import {
+  type CommandInfo,
   type LimitWindow,
   type LivePatch,
   type ModelInfo,
@@ -44,6 +45,7 @@ const MAX_RAW_CHARS = 4096;
 
 /** A deterministic request id, shared with the frames `harness.ts` writes: the log holds both. */
 export const MODELS_REQUEST = "models";
+export const COMMANDS_REQUEST = "commands";
 export const MODEL_REQUEST = "model";
 
 export interface TranslateState {
@@ -207,6 +209,10 @@ function onReply(draft: Draft, record: Json): void {
     if (items.length > 0) draft.live.models = items;
     return;
   }
+  if (record.id === COMMANDS_REQUEST) {
+    if (Array.isArray(record.result)) draft.live.commands = commandList(record.result);
+    return;
+  }
   if (record.id === MODEL_REQUEST) {
     if (draft.requestedModel !== undefined) reportModel(draft, draft.requestedModel);
     draft.requestedModel = undefined;
@@ -218,6 +224,28 @@ function reportModel(draft: Draft, model: string): void {
   if (draft.model === model) return;
   draft.model = model;
   draft.live.model = model;
+}
+
+/**
+ * The SDK's command entries as the composer completes them. A name is stored without its slash,
+ * because the composer adds one; a blank description or hint is left out.
+ */
+function commandList(raw: readonly unknown[]): CommandInfo[] {
+  const out: CommandInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const command = entry as Json;
+    const name = str(command.name)?.replace(/^\//, "");
+    if (name === undefined || name.length === 0) continue;
+    const description = str(command.description);
+    const hint = str(command.argumentHint);
+    out.push({
+      name,
+      ...(description === undefined || description === "" ? {} : { description }),
+      ...(hint === undefined || hint === "" ? {} : { argumentHint: hint }),
+    });
+  }
+  return out;
 }
 
 /**

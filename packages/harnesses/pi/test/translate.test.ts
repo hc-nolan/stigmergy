@@ -824,6 +824,33 @@ describe("what the agent says it is", () => {
     expect(events).toEqual([]);
   });
 
+  it("reads the command list with where each command comes from", () => {
+    const { lives, events } = run([
+      chunk(
+        0,
+        record("out", {
+          type: "response",
+          id: "commands",
+          command: "get_commands",
+          success: true,
+          data: {
+            commands: [
+              { name: "skill:audit", description: "Full security audit", source: "skill" },
+              { name: "fix-tests", source: "prompt" },
+              { description: "no name: not a command" },
+            ],
+          },
+        }),
+      ),
+    ]);
+
+    expect(live(lives).commands).toEqual([
+      { name: "skill:audit", description: "Full security audit", source: "skill" },
+      { name: "fix-tests", source: "prompt" },
+    ]);
+    expect(events).toEqual([]);
+  });
+
   it("keeps only the levels this build can offer, in its own order", () => {
     const { lives } = run([
       chunk(

@@ -166,14 +166,15 @@ export const piHarness: Harness = {
   },
 
   /**
-   * Three questions, each answered with frames the translator turns into a live patch: the models
-   * pi can switch to, the levels the model it is on offers, and `get_state`, which is how a session
-   * that was already running reports its model and its level.
+   * Four questions, each answered with frames the translator turns into a live patch: the models
+   * pi can switch to, the levels the model it is on offers, the slash commands it takes, and
+   * `get_state`, which is how a session that was already running reports its model and its level.
    */
   discover(): CommandFrames {
     return [
       { frame: { type: "get_available_models", id: MODELS_REQUEST } },
       { frame: { type: "get_available_thinking_levels", id: LEVELS_REQUEST } },
+      { frame: { type: "get_commands", id: COMMANDS_REQUEST } },
       { frame: { type: "get_state", id: STATE_REQUEST } },
     ];
   },
@@ -186,6 +187,7 @@ export const piHarness: Harness = {
  */
 const MODELS_REQUEST = "models";
 const LEVELS_REQUEST = "levels";
+const COMMANDS_REQUEST = "commands";
 const MODEL_REQUEST = "model";
 const THINKING_REQUEST = "thinking";
 const STATE_REQUEST = "state";

@@ -133,22 +133,25 @@ describe("a request in flight when the hub goes away", () => {
 describe("what a session's agent offers", () => {
   it("keeps the options frame it is sent, per session", async () => {
     const { client, socket } = await connected();
-    expect(client.options(SESSION)).toEqual({ models: [], thinkingLevels: [] });
+    expect(client.options(SESSION)).toEqual({ models: [], thinkingLevels: [], commands: [] });
 
     socket.answer({
       type: "options",
       sessionId: SESSION,
       models: [{ value: "fake/other-model", label: "Other" }],
       thinkingLevels: ["off", "low"],
+      commands: [{ name: "review", description: "Review the diff" }],
     });
     expect(client.options(SESSION)).toEqual({
       models: [{ value: "fake/other-model", label: "Other" }],
       thinkingLevels: ["off", "low"],
+      commands: [{ name: "review", description: "Review the diff" }],
     });
     // A session this client has heard nothing about has no lists, and its pickers say so.
     expect(client.options("box:22222222-2222-4222-8222-222222222222" as SessionId)).toEqual({
       models: [],
       thinkingLevels: [],
+      commands: [],
     });
   });
 
