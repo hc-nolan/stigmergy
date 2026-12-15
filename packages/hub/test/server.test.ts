@@ -87,6 +87,59 @@ interface OpenOptions {
    * so a seeded transcript would be re-derived rather than read (ADR 0027).
    */
   seeded?: SessionEvent[];
+  /**
+   * Hold every raw-log read until this settles, so the driver cannot commit and a test can act in
+   * the window before it has caught up. Commands still reach the agent.
+   */
+  holdReads?: Promise<void>;
+}
+
+/**
+ * The hostd connection with its `relay.read` held until `gate` settles: each read starts only after
+ * that, and everything else goes straight through. Cancelling a read that is still held ends it at
+ * once with nothing read, so a test that fails before releasing the gate still shuts the hub down.
+ */
+function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
+  return new Proxy(client, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (key !== "request" || typeof value !== "function") {
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return (op: string, params: Record<string, unknown>) => {
+        if (op !== "relay.read") return value.call(target, op, params);
+        type Read = { items: AsyncIterable<unknown>; result: Promise<unknown>; cancel(): void };
+        let cancelled = false;
+        let stop = (): void => {};
+        const stopped = new Promise<undefined>((resolve) => {
+          stop = () => resolve(undefined);
+        });
+        let inner: Read | undefined;
+        const started = Promise.race([
+          gate.then(() => {
+            // Released after a cancel: the read is over, so it is never started.
+            if (cancelled) return undefined;
+            inner = value.call(target, op, params) as Read;
+            return inner;
+          }),
+          stopped,
+        ]);
+        return {
+          items: (async function* () {
+            const read = await started;
+            if (read !== undefined) yield* read.items;
+          })(),
+          // A read cancelled while held never started, so it ends where it was asked to begin.
+          result: started.then((read) => read?.result ?? { next: params.after }),
+          cancel() {
+            cancelled = true;
+            stop();
+            inner?.cancel();
+          },
+        };
+      };
+    },
+  });
 }
 
 /** A hub with one session on the fake host, listening on a free loopback port. */
@@ -116,7 +169,7 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
   const hub = await createHubServer({
     db,
     log,
-    host: client,
+    host: options.holdReads === undefined ? client : heldReads(client, options.holdReads),
     registry: options.registry ?? new HarnessRegistry(),
     hostName: "box",
     ...(webRoot === undefined ? {} : { webRoot }),
@@ -929,7 +982,15 @@ describe("answering a card", () => {
     // a card can sit past that checkpoint and be missing from the log until the driver recovers it.
     // In that window absence is not evidence: the answer goes down rather than being refused, which
     // is the whole point of the read-back.
-    const opened = await open();
+    //
+    // The driver's reads are held until the answer has been taken. Following asks the agent what it
+    // offers, and once its reply is committed the hub has caught up and rightly refuses an id it
+    // knows was never raised, so without the hold the test races that reply.
+    let release = (): void => {};
+    const holdReads = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const opened = await open({ holdReads });
     const wire = await following(opened.hub, opened.session.id);
 
     wire.send({
@@ -942,6 +1003,7 @@ describe("answering a card", () => {
       frames.some((frame) => (frame.type === "ok" || frame.type === "error") && frame.id === 7),
     );
     expect(wire.of("error").find((frame) => frame.id === 7)).toBeUndefined();
+    release();
 
     // Once the driver has committed, the hub knows what this session has raised, and an id it never
     // raised is refused.
