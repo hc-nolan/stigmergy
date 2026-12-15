@@ -1,7 +1,6 @@
 <script lang="ts">
-// The one page. It holds the client, and it lays the session list and the open sessions out for a
-// phone first: one pane at a time, and both panes from a desk's width up. Each open session keeps
-// its own component mounted and parked, so switching is a hide and a show, not a rebuild.
+// The app's only page: the session list beside the open sessions, one at a time on a phone. Each
+// open session stays mounted so switching tabs keeps its view.
 import type { HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
 import { HubClient } from "../lib/hub.svelte.ts";

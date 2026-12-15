@@ -1,9 +1,7 @@
 <script lang="ts">
-// One open session's view. Mounted once per tab and hidden rather than destroyed when its tab is
-// parked, so the transcript's scroll position, the composer's draft and any card the operator was
-// halfway through survive a switch; what the transcript holds comes from the client's store, never
-// from a fresh read of history (G1).
-import type { ClientCommand, SessionId } from "@stigmergy-dev/protocol";
+// One session's view. Each tab renders its own copy and hides it when another tab is in front, so
+// scroll position, composer text and open cards are still there when you switch back.
+import type { SessionId } from "@stigmergy-dev/protocol";
 import Composer from "./Composer.svelte";
 import { drives } from "./controls.ts";
 import type { HubClient } from "./hub.svelte.ts";
@@ -11,6 +9,7 @@ import Options from "./Options.svelte";
 import Queue from "./Queue.svelte";
 import Reported from "./Reported.svelte";
 import { buildRows } from "./rows.ts";
+import { sessionCommands } from "./session-commands.ts";
 import Transcript from "./Transcript.svelte";
 
 let { hub, sessionId }: { hub: HubClient; sessionId: SessionId } = $props();
@@ -19,32 +18,10 @@ const session = $derived(hub.sessions.find((held) => held.id === sessionId));
 const transcript = $derived(hub.transcript(sessionId));
 const rows = $derived(buildRows(transcript.events));
 const queued = $derived(hub.queue(sessionId));
-/** What the agent says it offers, for the pickers: empty until it has said, which is shown. */
+// What the agent says it offers; empty until it has answered.
 const options = $derived(hub.options(sessionId));
 
-async function command(given: ClientCommand): Promise<void> {
-  await hub.command(sessionId, given);
-}
-
-async function prompt(text: string): Promise<boolean> {
-  return hub.command(sessionId, { type: "prompt", text });
-}
-
-async function steer(text: string): Promise<boolean> {
-  return hub.command(sessionId, { type: "steer", text });
-}
-
-async function editQueued(id: string, text: string): Promise<boolean> {
-  return hub.queueCommand(sessionId, { type: "queueEdit", id, text });
-}
-
-async function removeQueued(id: string): Promise<boolean> {
-  return hub.queueCommand(sessionId, { type: "queueRemove", id });
-}
-
-async function steerQueued(id: string): Promise<boolean> {
-  return hub.queueCommand(sessionId, { type: "queueSteer", id });
-}
+const commands = $derived(sessionCommands(hub, sessionId));
 </script>
 
 {#if session !== undefined}
@@ -58,7 +35,7 @@ async function steerQueued(id: string): Promise<boolean> {
       </p>
     </div>
     {#if drives(session.capabilities, "abort")}
-      <button type="button" onclick={() => void command({ type: "abort" })}>Abort</button>
+      <button type="button" onclick={() => void commands.command({ type: "abort" })}>Abort</button>
     {/if}
   </header>
 
@@ -66,8 +43,8 @@ async function steerQueued(id: string): Promise<boolean> {
     {session}
     models={options.models}
     thinkingLevels={options.thinkingLevels}
-    onmodel={(value) => void command({ type: "model", value })}
-    onthinking={(level) => void command({ type: "thinking", level })}
+    onmodel={(value) => void commands.command({ type: "model", value })}
+    onthinking={(level) => void commands.command({ type: "thinking", level })}
   />
 
   <Reported capabilities={session.capabilities} />
@@ -80,18 +57,18 @@ async function steerQueued(id: string): Promise<boolean> {
     {rows}
     older={transcript.older}
     onolder={() => hub.older(sessionId)}
-    oncommand={command}
+    oncommand={commands.command}
   />
   <Queue
     items={queued}
     capabilities={session.capabilities}
-    onedit={editQueued}
-    onremove={removeQueued}
-    onsteer={steerQueued}
+    onedit={commands.editQueued}
+    onremove={commands.removeQueued}
+    onsteer={commands.steerQueued}
   />
   <Composer
-    onsend={prompt}
-    onsteer={steer}
+    onsend={commands.prompt}
+    onsteer={commands.steer}
     capabilities={session.capabilities}
     busy={session.busy}
   />

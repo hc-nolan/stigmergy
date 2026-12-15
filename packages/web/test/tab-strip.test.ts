@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TabStrip from "../src/lib/TabStrip.svelte";
 
-// The tab strip, mounted: one chip per open session, the one in front marked, and each chip's two
-// controls doing their own thing without the close reaching the pick.
+// The tab strip mounted in jsdom: it shows the open sessions, marks the active one, and its close
+// button does not also switch tabs.
 
 afterEach(cleanup);
 

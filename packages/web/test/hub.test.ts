@@ -4,7 +4,7 @@
 
 import type { SessionId, StoredEvent } from "@stigmergy-dev/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
-import { HubClient, TABS_MAX } from "../src/lib/hub.svelte.ts";
+import { HubClient } from "../src/lib/hub.svelte.ts";
 
 type Listener = (event: unknown) => void;
 
@@ -18,7 +18,7 @@ class FakeSocket {
   readyState = FakeSocket.CONNECTING;
   readonly sent: string[] = [];
   readonly #listeners = new Map<string, Listener[]>();
-  /** When set, answers every message like a hub: the tests about tabs do not script each reply. */
+  /** When set, replies to every message the way the hub would. */
   responder:
     | ((message: Record<string, unknown>) => Record<string, unknown> | undefined)
     | undefined;
@@ -233,8 +233,8 @@ describe("tabs", () => {
     const follows = sent(socket, "follow").length;
     await client.open(SESSION);
 
-    // Back on the tab: its history was never asked for again, and the follow starts at the newest
-    // event this client holds, so the hub sends only what landed while the tab was parked (G1).
+    // Returning to the tab does not re-read its history, and the follow resumes after the last
+    // event we already had.
     expect(client.tabs).toEqual([SESSION, OTHER]);
     expect(sent(socket, "events").length).toBe(pages);
     expect(sent(socket, "follow").length).toBe(follows + 1);
@@ -286,13 +286,11 @@ describe("tabs", () => {
     );
   });
 
-  it("bounds the tabs at four, dropping the oldest", async () => {
+  it("keeps every tab that is opened", async () => {
     const { client, socket } = await connected();
     tabHub(socket);
-    for (const id of [SESSION, OTHER, THIRD, FOURTH]) await client.open(id);
-    expect(client.tabs).toHaveLength(TABS_MAX);
-    await client.open(FIFTH);
-    expect(client.tabs).toEqual([OTHER, THIRD, FOURTH, FIFTH]);
+    for (const id of [SESSION, OTHER, THIRD, FOURTH, FIFTH]) await client.open(id);
+    expect(client.tabs).toEqual([SESSION, OTHER, THIRD, FOURTH, FIFTH]);
     expect(client.opened).toBe(FIFTH);
   });
 

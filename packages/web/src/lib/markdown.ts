@@ -1,4 +1,4 @@
-// A small, deliberately boring markdown reader, ported from v0.1's `public/markdown.js`.
+// A small, deliberately boring markdown reader.
 //
 // `parse` is pure and is what the tests hold; `Markdown.svelte` turns the tree into Svelte markup
 // with `{@const}`/text nodes only. Agent output never reaches `{@html}`, so the only thing that can

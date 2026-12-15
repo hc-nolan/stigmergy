@@ -1,6 +1,5 @@
 <script lang="ts">
-// The sessions this page keeps open, one tap apart. A chip is the session's title and its close
-// button; the strip scrolls sideways so a phone can still reach the last tab.
+// The open session tabs above the session pane. Click a title to switch; its ✕ closes the tab.
 import type { SessionId, SessionInfo } from "@stigmergy-dev/protocol";
 
 let {

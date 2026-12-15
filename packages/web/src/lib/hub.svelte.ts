@@ -27,13 +27,10 @@ import { SvelteMap } from "svelte/reactivity";
 /** How many events one page asks for: a screenful or so, so a long transcript pages back. */
 export const PAGE_SIZE = 20;
 
-/** How many sessions the page keeps open at once, ported from v0.1's TABS_MAX. */
-export const TABS_MAX = 4;
-
 /** One session's transcript, as far as this client has read it. */
 export class Transcript {
   events = $state<StoredEvent[]>([]);
-  /** Whether the newest page has been read: before that this client holds nothing at all. */
+  /** Whether the newest page has been read. */
   read = false;
   /** Events exist before the first one held: scrolling up has somewhere to go. */
   older = $state(false);
@@ -62,7 +59,7 @@ export class HubClient {
   harnesses = $state<HarnessInfo[]>([]);
   /** The session on screen, if one is. */
   opened = $state<SessionId | undefined>(undefined);
-  /** The sessions this page keeps open, in the order they were opened: one parked tab each. */
+  /** The sessions kept open as tabs, in the order they were opened. */
   tabs = $state<SessionId[]>([]);
 
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
@@ -188,26 +185,20 @@ export class HubClient {
   }
 
   /**
-   * Open a session in front of the others: its tab joins the page, its newest page is read once,
-   * then it is followed from the newest `seq` this client holds. Switching to a tab the page
-   * already keeps asks for nothing it has — only what landed while it was parked (G1). A second
-   * open of the session already in front is a no-op — its follow is already live.
+   * Show a session, adding a tab if it is not open yet. The newest page is read once; switching
+   * back to a parked tab only follows from the newest event this client already has.
    */
   async open(sessionId: SessionId): Promise<void> {
     if (this.opened === sessionId) return;
     const previous = this.opened;
     this.opened = sessionId;
     this.problem = undefined;
-    // Only the tab in front is streamed: a parked tab keeps its component state, and an answer
-    // that lands while nobody is looking at it still marks the session unread (ADR 0029).
+    // Stop streaming the previous tab. A parked tab keeps its state, but an answer that arrives
+    // while it is parked should still count as unread.
     if (previous !== undefined) {
       void this.#request((id) => ({ type: "unfollow", id, sessionId: previous }));
     }
-    if (!this.tabs.includes(sessionId)) {
-      this.tabs.push(sessionId);
-      // Bound the set the way v0.1 did: the tab opened longest ago is the one whose state goes.
-      if (this.tabs.length > TABS_MAX) this.tabs = this.tabs.slice(-TABS_MAX);
-    }
+    if (!this.tabs.includes(sessionId)) this.tabs.push(sessionId);
     const transcript = this.transcript(sessionId);
     if (!transcript.read) {
       const reply = await this.#request((id) => ({
@@ -222,8 +213,8 @@ export class HubClient {
     // the one followed, and following this one would leave a live follow on a session nobody is
     // looking at.
     if (this.opened !== sessionId) return;
-    // Follow from the newest `seq` held, not from the tail page's cursor: a tab that was parked
-    // keeps its events, so the hub sends only what landed since and never re-reads history.
+    // Follow from the newest event we already have, so the hub sends only what arrived while this
+    // tab was parked.
     const followed = await this.#request((id) => ({
       type: "follow",
       id,
@@ -234,8 +225,8 @@ export class HubClient {
   }
 
   /**
-   * Stop showing the session in front: keep its tab and parked component state, and stop
-   * following it. The phone's way back to the list.
+   * Hide the session in front and stop following it, keeping its tab open. Used by the phone's back
+   * button.
    */
   async park(): Promise<void> {
     const sessionId = this.opened;

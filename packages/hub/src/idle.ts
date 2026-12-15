@@ -1,8 +1,8 @@
 // When the hub stops an agent that nobody is using, and never before (ADR 0029).
 //
-// v0.1 closed a session itself; v0.2 cannot, because the event log is the product and is never
-// trimmed (G1). So "idle-close" means exactly one thing here: stop the relay. The row, the status and
-// the transcript stay, and opening the session again spawns or resumes an agent for it.
+// The hub does not end a session itself, because the event log is the product and is never
+// trimmed (G1). So "idle-close" means exactly one thing here: stop the relay. The row, the status
+// and the transcript stay, and opening the session again spawns or resumes an agent for it.
 //
 // The window is off by default (`0`), so an exit-check week is measured with no agent killed under
 // the operator. M3 gives hosts a configured window and turns it on.

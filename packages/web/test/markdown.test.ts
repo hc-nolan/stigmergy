@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Inline, parse, parseInline, safeHref } from "../src/lib/markdown.ts";
 
-// The markdown reader an agent's answer goes through (ported from v0.1). The point of the tests is
+// The markdown reader an agent's answer goes through. The point of the tests is
 // that nothing here can become markup it did not mean: links are filtered, code is text, and the
 // awkward cases a real message contains — fences, tables, snake_case — parse instead of scrambling.
 
@@ -27,8 +27,8 @@ describe("inline", () => {
   });
 
   it("leaves snake_case alone", () => {
-    // The v0.1 reader had a lookbehind for exactly this: `some_name_here` is an identifier, not an
-    // emphasised phrase, and mangling it would corrupt the code an agent is explaining.
+    // A lookbehind keeps `some_name_here` an identifier, not an emphasised phrase; mangling it
+    // would corrupt the code an agent is explaining.
     const nodes = parseInline("call some_name_here now");
     expect(nodes).toEqual([{ t: "text", text: "call some_name_here now" }]);
   });
