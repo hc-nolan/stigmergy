@@ -4,7 +4,13 @@ import type { Capability } from "./capability.ts";
 import type { StoredEvent } from "./events.ts";
 import type { HarnessName, SessionInfo } from "./session.ts";
 import type { SessionId } from "./session-id.ts";
-import type { ImageAttachment, ModelInfo, QuestionAnswer, QueuedMessage } from "./shapes.ts";
+import type {
+  CommandInfo,
+  ImageAttachment,
+  ModelInfo,
+  QuestionAnswer,
+  QueuedMessage,
+} from "./shapes.ts";
 
 /** What a client asks a session to do. */
 export type ClientCommand =
@@ -154,12 +160,19 @@ export type HubFrame =
   /** The whole queue, not a delta, so a client never reconciles an edit. Never stored. */
   | { type: "queue"; sessionId: SessionId; items: QueuedMessage[] }
   /**
-   * What this session's agent says it offers: the models it can switch to, and the thinking levels
-   * this model has. Live state, so it is rewritten wholesale and snapshotted per attach (G3) and
-   * never appended to the transcript — a picker's contents are not a line of it. Empty means the
-   * agent has not answered yet, which a client shows rather than guessing a list.
+   * What this session's agent says it offers: the models it can switch to, the thinking levels this
+   * model has, and the slash commands it takes. Live state, so it is rewritten wholesale and
+   * snapshotted per attach (G3) and never appended to the transcript — a picker's contents are not a
+   * line of it. Empty means the agent has not answered yet, which a client shows rather than
+   * guessing a list.
    */
-  | { type: "options"; sessionId: SessionId; models: ModelInfo[]; thinkingLevels: string[] }
+  | {
+      type: "options";
+      sessionId: SessionId;
+      models: ModelInfo[];
+      thinkingLevels: string[];
+      commands: CommandInfo[];
+    }
   /** Show this on the device. About an event, not part of the transcript. */
   | { type: "notify"; id: string; title: string; body: string; tag: string };
 

@@ -24,6 +24,7 @@ import {
   type ClientErrorCode,
   type CommandFrame,
   type CommandFrames,
+  type CommandInfo,
   type EventsQuery,
   type Harness,
   type HarnessInfo,
@@ -119,6 +120,8 @@ export function sessionInfoOf(session: SessionRecord, harness: Harness | undefin
 interface SessionOptions {
   models: ModelInfo[];
   thinkingLevels: string[];
+  /** Absent until the agent has answered: an empty list is an answer, and is not asked again. */
+  commands?: CommandInfo[];
   /** The model whose levels these are, when the agent has said. Absent: it has not. */
   model?: string;
 }
@@ -908,7 +911,7 @@ class Hub implements HubServer {
     // after a restart was translated before this process existed (ADR 0037). The empty frame tells
     // the client to show the row's model rather than a picker it has no entries for.
     this.#send(connection, this.#optionsFrame(sessionId));
-    if ((this.#options.get(sessionId)?.models.length ?? 0) === 0) void this.#discover(sessionId);
+    if (this.#unanswered(session)) void this.#discover(sessionId);
     if (session.unread) {
       setUnread(this.#db, sessionId, false);
       this.#broadcastSession(sessionId);
@@ -1021,9 +1024,11 @@ class Hub implements HubServer {
       setSessionModel(this.#db, sessionId, model, level);
       this.#broadcastSession(sessionId);
     }
-    const answered = live.models !== undefined || live.thinkingLevels !== undefined;
+    const answered =
+      live.models !== undefined || live.thinkingLevels !== undefined || live.commands !== undefined;
     if (!answered && model === undefined) return;
     const held = this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
+    const commands = live.commands === undefined ? held.commands : [...live.commands];
     // The lists belong to the model the agent answered on, so a change of model makes the levels
     // this hub holds a statement about a model the session is no longer on.
     const stale = model !== undefined && held.model !== undefined && held.model !== model;
@@ -1036,6 +1041,7 @@ class Hub implements HubServer {
           : stale
             ? []
             : held.thinkingLevels,
+      ...(commands === undefined ? {} : { commands }),
       ...(about === undefined ? {} : { model: about }),
     };
     this.#options.set(sessionId, next);
@@ -1048,9 +1054,21 @@ class Hub implements HubServer {
   }
 
   /**
-   * Ask a live session what it offers: its models, and the levels this model has. Sent when a client
-   * attaches to a session the hub holds no list for, and again when the model changes. A harness
-   * with no channel for it is not asked, and its lists simply stay empty (reported, not invented).
+   * Whether this hub is missing something the session's agent could tell it: no models yet, or no
+   * answer about commands from a harness that declares them. Either one is worth asking again.
+   */
+  #unanswered(session: { id: SessionId; harness: string }): boolean {
+    const held = this.#options.get(session.id);
+    if ((held?.models.length ?? 0) === 0) return true;
+    const declared = this.#registry.get(session.harness)?.capabilities ?? [];
+    return declared.includes("slashCommands") && held?.commands === undefined;
+  }
+
+  /**
+   * Ask a live session what it offers: its models, the levels this model has, and its commands.
+   * Sent when a client attaches to a session the hub holds no list for, and again when the model
+   * changes. A harness with no channel for it is not asked, and its lists simply stay empty
+   * (reported, not invented).
    *
    * A second ask while one is in flight is not dropped: the model-change one exists because the held
    * lists are known wrong, so it is remembered and sent when the first finishes.
@@ -1087,6 +1105,7 @@ class Hub implements HubServer {
       sessionId,
       models: held?.models ?? [],
       thinkingLevels: held?.thinkingLevels ?? [],
+      commands: held?.commands ?? [],
     };
   }
 

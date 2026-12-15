@@ -20,7 +20,13 @@ import type {
   SpawnRequest,
 } from "@stigmergy-dev/protocol";
 import { sdkProbe } from "../shared/sdk.ts";
-import { initialTranslateState, MODEL_REQUEST, MODELS_REQUEST, translate } from "./translate.ts";
+import {
+  COMMANDS_REQUEST,
+  initialTranslateState,
+  MODEL_REQUEST,
+  MODELS_REQUEST,
+  translate,
+} from "./translate.ts";
 
 /**
  * What claude can do, from the evidence ADR 0032 records: what its CLI exposes, what the SDK's
@@ -222,9 +228,12 @@ export const claudeHarness: Harness = {
     return { text: MEMORY_PROMPT };
   },
 
-  /** The SDK enumerates its own list, and that answer is the only one worth showing. */
+  /** The SDK enumerates its own lists, and those answers are the only ones worth showing. */
   discover(): CommandFrames {
-    return [{ frame: { type: "request", id: MODELS_REQUEST, method: "models", params: {} } }];
+    return [
+      { frame: { type: "request", id: MODELS_REQUEST, method: "models", params: {} } },
+      { frame: { type: "request", id: COMMANDS_REQUEST, method: "commands", params: {} } },
+    ];
   },
 };
 

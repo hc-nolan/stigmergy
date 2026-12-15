@@ -93,6 +93,24 @@ test("fills the model and level pickers from what the agent reported", async ({ 
   await expect(page.getByTestId("thinking-picker")).toBeVisible();
 });
 
+test("lists the agent's slash commands when the composer starts with a slash", async ({ page }) => {
+  await openSession(page);
+
+  // The list is the agent's own answer to the hub's question. Choosing one fills the box and sends
+  // nothing, so the shared hub's transcript is left alone.
+  const box = page.getByTestId("composer");
+  await box.fill("/");
+  const menu = page.getByTestId("commands");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByTestId("command")).toHaveText([/\/skill:audit/, /\/fix-tests/]);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue("/fix-tests ");
+  await expect(menu).toBeHidden();
+});
+
 test("scrolls back to the first event", async ({ page }) => {
   await openSession(page);
   const transcript = page.getByTestId("transcript");

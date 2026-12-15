@@ -11,6 +11,7 @@ import {
   type ClientCommand,
   type ClientMessage,
   type ClientReply,
+  type CommandInfo,
   type EventPage,
   type HarnessInfo,
   type HarnessName,
@@ -40,10 +41,11 @@ export class Transcript {
 
 export type Connection = "connecting" | "open" | "closed";
 
-/** What a session's agent says it can switch to, as far as this client has heard. */
+/** What a session's agent says it offers, as far as this client has heard. */
 export interface Options {
   models: ModelInfo[];
   thinkingLevels: string[];
+  commands: CommandInfo[];
 }
 
 /** The client's stores, and the one connection that fills them. */
@@ -97,10 +99,11 @@ export class HubClient {
     return this.#queues.get(sessionId) ?? [];
   }
 
-  /** The model and level lists a session's pickers offer. Empty means the agent has not said. */
+  /** The models, levels and commands a session's controls offer. Empty means the agent has not said. */
   options(sessionId: SessionId | undefined): Options {
-    if (sessionId === undefined) return { models: [], thinkingLevels: [] };
-    return this.#options.get(sessionId) ?? { models: [], thinkingLevels: [] };
+    const none: Options = { models: [], thinkingLevels: [], commands: [] };
+    if (sessionId === undefined) return none;
+    return this.#options.get(sessionId) ?? none;
   }
 
   /**
@@ -384,6 +387,7 @@ export class HubClient {
         this.#options.set(frame.sessionId, {
           models: frame.models,
           thinkingLevels: frame.thinkingLevels,
+          commands: frame.commands,
         });
         return;
       }
