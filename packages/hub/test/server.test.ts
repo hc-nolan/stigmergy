@@ -96,7 +96,8 @@ interface OpenOptions {
 
 /**
  * The hostd connection with its `relay.read` held until `gate` settles: each read starts only after
- * that, and everything else goes straight through.
+ * that, and everything else goes straight through. Cancelling a read that is still held ends it at
+ * once with nothing read, so a test that fails before releasing the gate still shuts the hub down.
  */
 function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
   return new Proxy(client, {
@@ -105,25 +106,34 @@ function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
       if (key !== "request" || typeof value !== "function") {
         return typeof value === "function" ? value.bind(target) : value;
       }
-      return (op: string, params: unknown) => {
+      return (op: string, params: Record<string, unknown>) => {
         if (op !== "relay.read") return value.call(target, op, params);
+        type Read = { items: AsyncIterable<unknown>; result: Promise<unknown>; cancel(): void };
         let cancelled = false;
-        let inner: { cancel(): void } | undefined;
-        const started = gate.then(() => {
-          inner = value.call(target, op, params);
-          if (cancelled) inner?.cancel();
-          return inner as unknown as {
-            items: AsyncIterable<unknown>;
-            result: Promise<unknown>;
-          };
+        let stop = (): void => {};
+        const stopped = new Promise<undefined>((resolve) => {
+          stop = () => resolve(undefined);
         });
+        let inner: Read | undefined;
+        const started = Promise.race([
+          gate.then(() => {
+            // Released after a cancel: the read is over, so it is never started.
+            if (cancelled) return undefined;
+            inner = value.call(target, op, params) as Read;
+            return inner;
+          }),
+          stopped,
+        ]);
         return {
           items: (async function* () {
-            yield* (await started).items;
+            const read = await started;
+            if (read !== undefined) yield* read.items;
           })(),
-          result: started.then((read) => read.result),
+          // A read cancelled while held never started, so it ends where it was asked to begin.
+          result: started.then((read) => read?.result ?? { next: params.after }),
           cancel() {
             cancelled = true;
+            stop();
             inner?.cancel();
           },
         };
