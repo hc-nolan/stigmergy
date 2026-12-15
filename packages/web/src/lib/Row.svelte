@@ -2,28 +2,13 @@
 // One event, as the transcript shows it. Every kind has a row: the ones this build cannot
 // answer say so, and none of them pretends to be a control.
 import type { ClientCommand } from "@stigmergy-dev/protocol";
+import { dollars, tokens } from "./format.ts";
 import Markdown from "./Markdown.svelte";
 import PermissionCard from "./PermissionCard.svelte";
 import QuestionCard from "./QuestionCard.svelte";
 import type { Row } from "./rows.ts";
 
 let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void } = $props();
-
-/** A token count a footer can hold: exact under a thousand, one decimal up to 99.9k, then whole
- * thousands. */
-function tokens(count: number): string {
-  if (count < 1000) return String(count);
-  const thousands = count / 1000;
-  return `${thousands < 100 ? thousands.toFixed(1).replace(/\.0$/, "") : String(Math.round(thousands))}k`;
-}
-
-/**
- * A cost, at the resolution the harness reports it in. A figure too small for four decimals says
- * so rather than reading as free.
- */
-function dollars(usd: number): string {
-  return usd > 0 && usd < 0.0001 ? "<$0.0001" : `$${usd.toFixed(4)}`;
-}
 </script>
 
 {#if row.type === "message"}
@@ -104,11 +89,12 @@ function dollars(usd: number): string {
 {:else if row.type === "usage"}
   <!-- Money here is the harness's arithmetic over the usage it reported, so it is shown as an
        estimate: a proxy between the agent and the provider can make it differ from the bill. The
-       cache counts are spelled out because a `title` holding a legend never opens on a phone. -->
+       cache counts are spelled out because a `title` holding a legend never opens on a phone. The
+       session's running cost is in the details rail, not on every turn. -->
   <p
     class="row footer"
     data-testid="row-usage"
-    title={row.costUsd === undefined && row.sessionUsd === undefined
+    title={row.costUsd === undefined
       ? undefined
       : "Estimated from the usage the agent reported, not a bill"}
   >
@@ -121,9 +107,6 @@ function dollars(usd: number): string {
       {#if row.cacheWrite !== undefined}· {tokens(row.cacheWrite)} written{/if}
     {/if}
     {#if row.costUsd !== undefined}· est. {dollars(row.costUsd)}{/if}
-    {#if row.sessionUsd !== undefined}
-      · {row.costUsd === undefined ? "est. " : ""}session {dollars(row.sessionUsd)}
-    {/if}
   </p>
 {:else if row.type === "context"}
   <p class="row footer">context · {row.used} of {row.window} tokens</p>

@@ -157,6 +157,39 @@ test("fits the width it is given", async ({ page }, testInfo) => {
   expect(inside, `the transcript at ${testInfo.project.name}`).toBeLessThanOrEqual(0);
 });
 
+test("shows the session's details beside the transcript, or in a sheet on a phone", async ({
+  page,
+}, testInfo) => {
+  // Earlier turns have moved the seeded prompts off the tail page by now; any open pane will do.
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+  const inspector = page.getByTestId("inspector");
+  const toggle = page.getByTestId("inspector-toggle");
+
+  if (testInfo.project.name === "phone") {
+    // No room for a column: the details wait behind the header's button, and Escape puts them away.
+    await expect(inspector).toBeHidden();
+    await toggle.click();
+    await expect(inspector).toBeVisible();
+    expect(await overflow(page), "the open sheet").toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
+    await expect(inspector).toBeHidden();
+    await toggle.click();
+  } else {
+    // A desk's width has the column open with no button to reach it.
+    await expect(toggle).toBeHidden();
+    await expect(inspector).toBeVisible();
+  }
+
+  // What the hub said about the session, word for word.
+  await expect(inspector.locator('[data-fact="host"]')).toHaveText(SEED_HOST);
+  await expect(inspector.locator('[data-fact="harness"]')).toHaveText(SEED_HARNESS);
+  await expect(inspector.locator('[data-fact="cwd"]')).toContainText(SEED_DIR);
+  await expect(page.getByTestId("inspector-status")).toHaveText("idle");
+  expect(await overflow(page), `the details at ${testInfo.project.name}`).toBeLessThanOrEqual(0);
+});
+
 test("answers an app route the build didn't prerender", async ({ request }) => {
   const response = await request.get("/sessions/anything");
   expect(response.status()).toBe(200);
