@@ -33,12 +33,12 @@ describe("a usage row", () => {
     expect(text).toBe("usage · in 2 · out 19 · cache 18.6k read · 0 written");
   });
 
-  it("calls the cost an estimate, and shows the session's own figure beside it", () => {
+  it("calls the turn's cost an estimate, and leaves the session's figure to the details rail", () => {
     const text = line({ input: 2, output: 19, costUsd: 0.0391, sessionUsd: 0.1489 });
 
     // It is the harness's arithmetic over the usage it reported, not a bill: a proxy in front of
     // the provider can make the two differ.
-    expect(text).toBe("usage · in 2 · out 19 · est. $0.0391 · session $0.1489");
+    expect(text).toBe("usage · in 2 · out 19 · est. $0.0391");
     expect(screen.getByTestId("row-usage").getAttribute("title")).toContain("not a bill");
   });
 
@@ -46,14 +46,9 @@ describe("a usage row", () => {
     expect(line({ input: 2, output: 19, costUsd: 0.00001 })).toContain("est. <$0.0001");
   });
 
-  it("labels a session total it could not difference as an estimate too", () => {
-    // The first row of a page the client has not scrolled past holds no earlier figure to subtract,
-    // so the session total is the row's only money — and it is exactly the row every session view
-    // opens with.
-    const text = line({ input: 2, output: 19, sessionUsd: 0.1489 });
-
-    expect(text).toBe("usage · in 2 · out 19 · est. session $0.1489");
-    expect(screen.getByTestId("row-usage").getAttribute("title")).toContain("not a bill");
+  it("shows no money when the row has only the session's running total", () => {
+    expect(line({ input: 2, output: 19, sessionUsd: 0.1489 })).toBe("usage · in 2 · out 19");
+    expect(screen.getByTestId("row-usage").getAttribute("title")).toBeNull();
   });
 
   it("shows whole thousands from a hundred thousand up", () => {
