@@ -9,6 +9,7 @@
 
 import {
   type DeskPromptKind,
+  type ImageAttachment,
   type SessionEvent,
   type SessionStatus,
   type StoredEvent,
@@ -24,6 +25,7 @@ export type Row =
       text: string;
       thinking?: string;
       thinkingMs?: number;
+      images?: ImageAttachment[];
     }
   /** Text still streaming into a message that has not landed yet. */
   | { key: string; type: "streaming"; text: string; thinking: boolean }
@@ -119,6 +121,7 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
           text: event.text,
           ...(event.thinking === undefined ? {} : { thinking: event.thinking }),
           ...(event.thinkingMs === undefined ? {} : { thinkingMs: event.thinkingMs }),
+          ...(event.images === undefined ? {} : { images: event.images }),
         });
         break;
       }

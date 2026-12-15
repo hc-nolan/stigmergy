@@ -13,6 +13,7 @@
 
 import {
   type CommandInfo,
+  type ImageAttachment,
   type LimitWindow,
   type LivePatch,
   type ModelInfo,
@@ -547,21 +548,33 @@ function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
 
   const content = record.content;
   const { text } = blocksToText(content);
-  // An image rides inside the prompt as a block with no words in it. A prompt of nothing but images
-  // still happened, so it says so rather than leaving a turn with no question in front of it.
-  const words = text.trim() === "" && hasImage(content) ? "(an image)" : text;
-  if (words.trim() === "") return;
+  const images = imagesOf(content);
+  // A prompt of nothing but a pasted image is still a message: the image is what it says.
+  if (text.trim() === "" && images.length === 0) return;
   draft.events.push({
     ts,
-    event: { type: "message", id: `u${offset}`, role: "user", text: words },
+    event: {
+      type: "message",
+      id: `u${offset}`,
+      role: "user",
+      text,
+      ...(images.length === 0 ? {} : { images }),
+    },
   });
 }
 
-/** Whether a prompt's content blocks carry an image, which is how a pasted screenshot arrives. */
-function hasImage(content: unknown): boolean {
-  return (
-    Array.isArray(content) && content.some((block) => (block as Json | undefined)?.type === "image")
-  );
+/** The base64 image blocks of a prompt, which is how a pasted screenshot arrives. */
+function imagesOf(content: unknown): ImageAttachment[] {
+  if (!Array.isArray(content)) return [];
+  const images: ImageAttachment[] = [];
+  for (const block of content) {
+    const source = (block as Json | undefined)?.source as Json | undefined;
+    if ((block as Json | undefined)?.type !== "image" || source?.type !== "base64") continue;
+    const data = str(source.data);
+    const mimeType = str(source.media_type);
+    if (data !== undefined && mimeType !== undefined) images.push({ data, mimeType });
+  }
+  return images;
 }
 
 function onAssistant(draft: Draft, record: Json, ts: number, offset: number): void {

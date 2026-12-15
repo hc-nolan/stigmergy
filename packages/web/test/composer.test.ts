@@ -57,7 +57,7 @@ describe("sending from the composer", () => {
     const { onsend, onsteer } = composer({ busy: true, capabilities: ["steer"] });
     await fireEvent.input(box(), { target: { value: "and then this" } });
     await fireEvent.keyDown(box(), { key: "Enter" });
-    expect(onsend).toHaveBeenCalledWith("and then this");
+    expect(onsend).toHaveBeenCalledWith("and then this", []);
     expect(onsteer).not.toHaveBeenCalled();
     expect(box().value).toBe("");
   });
@@ -152,7 +152,7 @@ describe("completing a slash command", () => {
     // With the menu closed, Enter is a send again, and the command goes as the words typed.
     await fireEvent.input(box(), { target: { value: "/review 42" } });
     await fireEvent.keyDown(box(), { key: "Enter" });
-    expect(onsend).toHaveBeenCalledWith("/review 42");
+    expect(onsend).toHaveBeenCalledWith("/review 42", []);
   });
 
   it("wraps the highlight, takes Tab, and takes a pointer", async () => {
@@ -186,7 +186,7 @@ describe("completing a slash command", () => {
     await fireEvent.keyDown(box(), { key: "Escape" });
     expect(screen.queryByTestId("commands")).toBeNull();
     await fireEvent.keyDown(box(), { key: "Enter" });
-    expect(onsend).toHaveBeenCalledWith("/review");
+    expect(onsend).toHaveBeenCalledWith("/review", []);
 
     await fireEvent.input(box(), { target: { value: "/c" } });
     expect(listed()).toEqual(["/compact"]);
@@ -212,7 +212,7 @@ describe("the command menu and the composer's other keys", () => {
     const { onsend } = composer({ capabilities: ["slashCommands"], commands: COMMANDS });
     await fireEvent.input(box(), { target: { value: "/compact" } });
     await fireEvent.keyDown(box(), { key: "Enter" });
-    expect(onsend).toHaveBeenCalledWith("/compact");
+    expect(onsend).toHaveBeenCalledWith("/compact", []);
   });
 
   it("keeps an Escape for the menu to itself", async () => {
@@ -236,5 +236,88 @@ describe("the command menu and the composer's other keys", () => {
     });
     await fireEvent.input(box(), { target: { value: "/au" } });
     expect(screen.getAllByTestId("command")).toHaveLength(2);
+  });
+});
+
+/** A clipboard holding these files, shaped the way a paste event hands it over. */
+function clipboard(...files: File[]) {
+  return {
+    clipboardData: {
+      items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
+    },
+  };
+}
+
+const PNG = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" });
+const PNG_BASE64 = "iVBORw==";
+
+describe("pasting an image into the composer", () => {
+  it("attaches it, shows it, and sends it with the words", async () => {
+    const { onsend } = composer({ capabilities: ["images"] });
+    await fireEvent.paste(box(), clipboard(PNG));
+    const strip = await screen.findByTestId("composer-images");
+    expect(strip.querySelectorAll("img")).toHaveLength(1);
+
+    await fireEvent.input(box(), { target: { value: "why is this red?" } });
+    await fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onsend).toHaveBeenCalledWith("why is this red?", [
+      { data: PNG_BASE64, mimeType: "image/png", name: "shot.png" },
+    ]);
+    // Sent, so the next message starts empty.
+    expect(screen.queryByTestId("composer-images")).toBeNull();
+  });
+
+  it("sends an image with no words", async () => {
+    const { onsend } = composer({ capabilities: ["images"] });
+    expect((screen.getByTestId("send") as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.paste(box(), clipboard(PNG));
+    await screen.findByTestId("composer-images");
+    expect((screen.getByTestId("send") as HTMLButtonElement).disabled).toBe(false);
+    await fireEvent.click(screen.getByTestId("send"));
+    expect(onsend).toHaveBeenCalledWith("", [expect.objectContaining({ data: PNG_BASE64 })]);
+  });
+
+  it("drops one on its remove button, and keeps them when the hub refuses", async () => {
+    const { onsend } = composer({ capabilities: ["images"] });
+    onsend.mockResolvedValueOnce(false);
+    await fireEvent.paste(box(), clipboard(PNG, PNG));
+    await screen.findByTestId("composer-images");
+    await fireEvent.click(screen.getByRole("button", { name: "Remove image 2" }));
+    expect(screen.getByTestId("composer-images").querySelectorAll("img")).toHaveLength(1);
+
+    await fireEvent.click(screen.getByTestId("send"));
+    expect(onsend).toHaveBeenCalledWith("", [expect.objectContaining({ data: PNG_BASE64 })]);
+    expect(screen.getByTestId("composer-images").querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("keeps an image pasted while the last message was still sending", async () => {
+    const { onsend } = composer({ capabilities: ["images"] });
+    let accept: (taken: boolean) => void = () => {};
+    onsend.mockImplementationOnce(() => new Promise<boolean>((resolve) => (accept = resolve)));
+    await fireEvent.input(box(), { target: { value: "first" } });
+    await fireEvent.keyDown(box(), { key: "Enter" });
+
+    await fireEvent.paste(box(), clipboard(PNG));
+    await screen.findByTestId("composer-images");
+    accept(true);
+    await vi.waitFor(() => expect(box().value).toBe(""));
+    expect(onsend).toHaveBeenCalledWith("first", []);
+    expect(screen.getByTestId("composer-images").querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("will not send it now, because an interrupt carries words only", async () => {
+    composer({ busy: true, capabilities: ["images", "steer"] });
+    await fireEvent.input(box(), { target: { value: "look" } });
+    expect((screen.getByTestId("composer-steer") as HTMLButtonElement).disabled).toBe(false);
+    await fireEvent.paste(box(), clipboard(PNG));
+    await screen.findByTestId("composer-images");
+    expect((screen.getByTestId("composer-steer") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("leaves a paste alone where the harness takes no images", async () => {
+    composer({ capabilities: [] });
+    await fireEvent.paste(box(), clipboard(PNG));
+    await Promise.resolve();
+    expect(screen.queryByTestId("composer-images")).toBeNull();
   });
 });

@@ -86,7 +86,8 @@ describe("pi's harness", () => {
     ).toEqual({
       type: "prompt",
       message: "",
-      images: [{ data: "AAAA", mimeType: "image/png" }],
+      // pi reads an image without `type: "image"` as nothing at all.
+      images: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
     });
     expect(frameOf({ type: "steer", text: "instead" })).toEqual({
       type: "steer",

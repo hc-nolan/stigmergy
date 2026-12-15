@@ -1,6 +1,7 @@
 import type { SessionStatus } from "./session.ts";
 import type {
   DeskPromptKind,
+  ImageAttachment,
   LimitWindow,
   PermissionKind,
   PermissionOption,
@@ -27,6 +28,8 @@ export type SessionEvent =
       text: string;
       thinking?: string;
       thinkingMs?: number;
+      /** What the operator pasted with their words, read back from the frame the agent got. */
+      images?: ImageAttachment[];
     }
   /** `messageId` is the `id` of the `message` this streams into. */
   | { type: "delta"; messageId: string; text: string }

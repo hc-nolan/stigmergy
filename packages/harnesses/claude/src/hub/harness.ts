@@ -240,8 +240,9 @@ export const claudeHarness: Harness = {
 /** A prompt as the companion's input stream takes it: text, or text plus image blocks. */
 function promptContent(text: string, images: readonly ImageAttachment[] | undefined): unknown {
   if (images === undefined || images.length === 0) return text;
+  // The API refuses an empty text block, so a prompt of nothing but images carries none.
   return [
-    { type: "text", text },
+    ...(text === "" ? [] : [{ type: "text", text }]),
     ...images.map((image) => ({
       type: "image",
       source: { type: "base64", media_type: image.mimeType, data: image.data },

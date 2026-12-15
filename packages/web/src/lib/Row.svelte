@@ -3,6 +3,7 @@
 // answer say so, and none of them pretends to be a control.
 import type { ClientCommand } from "@stigmergy-dev/protocol";
 import { dollars, tokens } from "./format.ts";
+import { imageUrl } from "./images.ts";
 import Markdown from "./Markdown.svelte";
 import PermissionCard from "./PermissionCard.svelte";
 import QuestionCard from "./QuestionCard.svelte";
@@ -23,8 +24,19 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     <!-- An agent's answer is markdown; the operator's own words are shown exactly as typed. -->
     {#if row.role === "assistant"}
       <Markdown text={row.text} />
-    {:else}
+    {:else if row.text !== ""}
       <p class="text">{row.text}</p>
+    {/if}
+    {#if row.images !== undefined}
+      <div class="images">
+        {#each row.images as image, index (index)}
+          <img
+            src={imageUrl(image)}
+            alt={image.name ?? `Image ${index + 1}`}
+            data-testid="message-image"
+          />
+        {/each}
+      </div>
     {/if}
   </div>
 {:else if row.type === "streaming"}
@@ -130,6 +142,21 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
 
   .message.user {
     background: var(--mine);
+  }
+
+  .images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+  }
+
+  .images img {
+    display: block;
+    max-width: 100%;
+    max-height: 16rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
   }
 
   .who {

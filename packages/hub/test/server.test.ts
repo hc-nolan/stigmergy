@@ -1216,8 +1216,41 @@ describe("a prompt too long for one record", () => {
       "message",
     ).find((event) => event.role === "user");
     expect(asked?.text).toBe(text);
+    // The image is in the stored message, so a page loaded later shows it with nothing else to ask.
+    expect(asked?.images).toEqual([{ mimeType: "image/png", data: image }]);
     // And the agent itself is answering it, which it cannot do for a prompt it never read whole.
     await untilEvent(wire, (event) => event.type === "status" && event.status === "running");
+  }, 30_000);
+
+  it("gives pi the image as a typed block, which is the only shape it reads", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    const png = { mimeType: "image/png", data: "iVBORw==", name: "shot.png" };
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "", images: [png] },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    expect(lastInFrame(opened.host.logPath(opened.session.id))).toEqual({
+      type: "prompt",
+      message: "",
+      images: [{ type: "image", mimeType: "image/png", data: "iVBORw==" }],
+    });
+    // An image with no words is still the operator's message, and the transcript keeps it.
+    await untilLogged(opened, (events) =>
+      events.some((event) => event.type === "message" && event.role === "user"),
+    );
+    const asked = kinds(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+      "message",
+    ).find((event) => event.role === "user");
+    expect(asked).toMatchObject({
+      text: "",
+      images: [{ mimeType: "image/png", data: "iVBORw==" }],
+    });
   }, 30_000);
 });
 
@@ -1411,6 +1444,45 @@ describe("a harness with a companion", () => {
       ),
     );
     expect(getSession(opened.db, sessionId)?.harness).toBe("claude");
+  }, 30_000);
+
+  it("puts a pasted image in the prompt, and keeps it in the transcript", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    const png = { mimeType: "image/png", data: "iVBORw==" };
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId,
+      command: { type: "prompt", text: "why is this red?", images: [png] },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    expect(lastInFrame(opened.host.logPath(sessionId))).toEqual({
+      type: "prompt",
+      content: [
+        { type: "text", text: "why is this red?" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw==" } },
+      ],
+    });
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "idle");
+    // A reload reads the log, not the live frames, so the image has to be in the stored message.
+    const asked = kinds(opened.log.page({ sessionId, limit: MAX_PAGE }).events, "message").find(
+      (event) => event.role === "user",
+    );
+    expect(asked).toMatchObject({ text: "why is this red?", images: [png] });
   }, 30_000);
 
   it("answers a question the agent asked, and the turn goes on", async () => {

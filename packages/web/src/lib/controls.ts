@@ -18,6 +18,7 @@ export interface Control {
 
 export const CONTROLS: readonly Control[] = [
   { capability: "steer", control: "Composer.svelte's send now, and Queue.svelte's" },
+  { capability: "images", control: "Composer.svelte's paste" },
   { capability: "abort", control: "+page.svelte's abort button" },
   { capability: "permissions", control: "PermissionCard.svelte, in Row.svelte" },
   { capability: "questions", control: "QuestionCard.svelte, in Row.svelte" },
