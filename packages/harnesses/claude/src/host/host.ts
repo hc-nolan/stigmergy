@@ -40,10 +40,10 @@ import {
 type Json = Record<string, unknown>;
 
 /**
- * Given to every claude session (v0.1's rule, kept because it is a fact about this harness and not
- * about Stigmergy). With tool search on, the CLI defers some built-ins behind `ToolSearch` without
- * naming them in its list of deferred tools, so the model sees no `Agent` tool anywhere, concludes
- * it cannot spawn a subagent, and works around a request for one with a background shell.
+ * Given to every claude session, because it is a fact about this harness and not about Stigmergy.
+ * With tool search on, the CLI defers some built-ins behind `ToolSearch` without naming them in its
+ * list of deferred tools, so the model sees no `Agent` tool anywhere, concludes it cannot spawn a
+ * subagent, and works around a request for one with a background shell.
  */
 export const DEFERRED_BUILTINS_PROMPT =
   "Some built-in tools are deferred behind ToolSearch and may be missing from both your tool list " +

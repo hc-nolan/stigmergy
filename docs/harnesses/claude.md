@@ -69,7 +69,7 @@ Its frames are the vocabulary in `CLAUDE_FRAME_TYPES`
 fake companion the hub's tests drive writes the same ones. A new frame is a change to that list, the
 fake, this companion and the translator in one pull request.
 
-Rules carried over from v0.1, each with the test that now holds it:
+Rules the companion keeps, each with the test that holds it:
 
 - **The first prompt goes straight in.** In streaming-input mode the CLI emits `system/init` only
   after it holds a user record, so gating the first prompt on the id init carries is a deadlock that

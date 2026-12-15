@@ -23,10 +23,10 @@ import { sdkProbe } from "../shared/sdk.ts";
 import { initialTranslateState, MODEL_REQUEST, MODELS_REQUEST, translate } from "./translate.ts";
 
 /**
- * What claude can do, from the evidence ADR 0032 records: what v0.1 drove, what the SDK's typings
- * say, and what the published docs show. `thinkingLevels` is absent on purpose — effort levels exist
- * per model, but this build has no list to offer, and a control that cannot produce one is worse
- * than no control.
+ * What claude can do, from the evidence ADR 0032 records: what its CLI exposes, what the SDK's
+ * typings say, and what the published docs show. `thinkingLevels` is absent on purpose — effort
+ * levels exist per model, but this build has no list to offer, and a control that cannot produce one
+ * is worse than no control.
  */
 export const CLAUDE_CAPABILITIES: readonly Capability[] = [
   "steer",

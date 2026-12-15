@@ -2,7 +2,7 @@
 // here is what a caller sees when the connection goes away mid-request — a refusal it can act on,
 // never a promise that never settles.
 
-import type { SessionId } from "@stigmergy-dev/protocol";
+import type { SessionId, StoredEvent } from "@stigmergy-dev/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
 import { HubClient } from "../src/lib/hub.svelte.ts";
 
@@ -18,6 +18,10 @@ class FakeSocket {
   readyState = FakeSocket.CONNECTING;
   readonly sent: string[] = [];
   readonly #listeners = new Map<string, Listener[]>();
+  /** When set, replies to every message the way the hub would. */
+  responder:
+    | ((message: Record<string, unknown>) => Record<string, unknown> | undefined)
+    | undefined;
 
   constructor(readonly url: string) {
     FakeSocket.made.push(this);
@@ -31,6 +35,10 @@ class FakeSocket {
 
   send(data: string): void {
     this.sent.push(data);
+    if (this.responder !== undefined) {
+      const reply = this.responder(JSON.parse(data) as Record<string, unknown>);
+      if (reply !== undefined) queueMicrotask(() => this.answer(reply));
+    }
   }
 
   fire(type: string, event: unknown = {}): void {
@@ -158,5 +166,214 @@ describe("what a session's agent offers", () => {
     await expect(asking).resolves.toEqual([{ value: "fake/fake-model", label: "Fake" }]);
     expect(client.harnessModels("pi")).toEqual([{ value: "fake/fake-model", label: "Fake" }]);
     expect(client.harnessModels("claude")).toEqual([]);
+  });
+});
+
+const OTHER = "box:22222222-2222-4222-8222-222222222222" as SessionId;
+const THIRD = "box:33333333-3333-4333-8333-333333333333" as SessionId;
+const FOURTH = "box:44444444-4444-4444-8444-444444444444" as SessionId;
+const FIFTH = "box:55555555-5555-4555-8555-555555555555" as SessionId;
+
+function notice(seq: number, message: string): StoredEvent {
+  return { seq, ts: seq * 1000, type: "notice", level: "info", message };
+}
+
+/** A hub that answers every request at once, with tail pages from `events`. */
+function tabHub(socket: FakeSocket, events: Record<string, StoredEvent[]> = {}): void {
+  socket.responder = (message) => {
+    const id = message.id as number;
+    switch (message.type) {
+      case "events": {
+        const sessionId = (message.query as { sessionId: SessionId }).sessionId;
+        const held = events[sessionId] ?? [];
+        return {
+          type: "page",
+          id,
+          page: {
+            sessionId,
+            events: held,
+            tail: held.at(-1)?.seq ?? 0,
+            older: false,
+            newer: false,
+          },
+        };
+      }
+      case "follow":
+      case "unfollow":
+      case "command":
+        return { type: "ok", id };
+      default:
+        return undefined;
+    }
+  };
+}
+
+/** The messages of one type this client has sent, oldest first. */
+function sent(socket: FakeSocket, type: string): Record<string, unknown>[] {
+  return socket.sent
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((message) => message.type === type);
+}
+
+describe("tabs", () => {
+  it("keeps a tab per opened session and follows from the newest seq it holds", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket, { [SESSION]: [notice(1, "one"), notice(2, "two")] });
+    await client.open(SESSION);
+    expect(client.tabs).toEqual([SESSION]);
+    expect(sent(socket, "follow").at(-1)).toMatchObject({ sessionId: SESSION, after: 2 });
+    // A live event while the tab is in front moves the cursor it will follow from later.
+    socket.answer({ type: "event", sessionId: SESSION, event: notice(5, "five") });
+
+    await client.open(OTHER);
+    expect(client.tabs).toEqual([SESSION, OTHER]);
+    expect(sent(socket, "unfollow").map((message) => message.sessionId)).toContain(SESSION);
+
+    const pages = sent(socket, "events").length;
+    const follows = sent(socket, "follow").length;
+    await client.open(SESSION);
+
+    // Returning to the tab does not re-read its history, and the follow resumes after the last
+    // event we already had.
+    expect(client.tabs).toEqual([SESSION, OTHER]);
+    expect(sent(socket, "events").length).toBe(pages);
+    expect(sent(socket, "follow").length).toBe(follows + 1);
+    expect(sent(socket, "follow").at(-1)).toMatchObject({ sessionId: SESSION, after: 5 });
+  });
+
+  it("does not re-read a session whose newest page was empty", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    await client.open(SESSION);
+    await client.open(OTHER);
+    const pages = sent(socket, "events").length;
+    await client.open(SESSION);
+    expect(sent(socket, "events").length).toBe(pages);
+  });
+
+  it("leaves no follow behind when a slower page arrives after another tab opened", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    const answer = socket.responder;
+    let release: (() => void) | undefined;
+    socket.responder = (message) => {
+      if (
+        message.type === "events" &&
+        (message.query as { sessionId: SessionId }).sessionId === SESSION &&
+        release === undefined
+      ) {
+        const id = message.id as number;
+        release = () =>
+          socket.answer({
+            type: "page",
+            id,
+            page: { sessionId: SESSION, events: [], tail: 0, older: false, newer: false },
+          });
+        return undefined;
+      }
+      return answer?.(message);
+    };
+
+    const opening = client.open(SESSION);
+    await client.open(OTHER);
+    release?.();
+    await opening;
+
+    expect(client.opened).toBe(OTHER);
+    expect(client.tabs).toEqual([SESSION, OTHER]);
+    expect(sent(socket, "follow").filter((message) => message.sessionId === SESSION)).toHaveLength(
+      0,
+    );
+  });
+
+  it("does not read a tab's page twice when a switch returns before it arrives", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    const answer = socket.responder;
+    let release: (() => void) | undefined;
+    socket.responder = (message) => {
+      if (
+        message.type === "events" &&
+        (message.query as { sessionId: SessionId }).sessionId === SESSION &&
+        release === undefined
+      ) {
+        const id = message.id as number;
+        release = () =>
+          socket.answer({
+            type: "page",
+            id,
+            page: {
+              sessionId: SESSION,
+              events: [notice(1, "one"), notice(2, "two")],
+              tail: 2,
+              older: false,
+              newer: false,
+            },
+          });
+        return undefined;
+      }
+      return answer?.(message);
+    };
+
+    const first = client.open(SESSION);
+    await client.open(OTHER);
+    const back = client.open(SESSION);
+    release?.();
+    await Promise.all([first, back]);
+
+    expect(
+      sent(socket, "events").filter(
+        (message) => (message.query as { sessionId: SessionId }).sessionId === SESSION,
+      ),
+    ).toHaveLength(1);
+    expect(client.transcript(SESSION).events).toHaveLength(2);
+    expect(sent(socket, "follow").filter((message) => message.sessionId === SESSION)).toHaveLength(
+      1,
+    );
+    expect(client.opened).toBe(SESSION);
+  });
+
+  it("keeps every tab that is opened", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    for (const id of [SESSION, OTHER, THIRD, FOURTH, FIFTH]) await client.open(id);
+    expect(client.tabs).toEqual([SESSION, OTHER, THIRD, FOURTH, FIFTH]);
+    expect(client.opened).toBe(FIFTH);
+  });
+
+  it("closing the tab in front stops following it and falls back to the newest tab left", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    await client.open(SESSION);
+    await client.open(OTHER);
+    await client.open(THIRD);
+    await client.closeTab(THIRD);
+    expect(client.tabs).toEqual([SESSION, OTHER]);
+    expect(client.opened).toBe(OTHER);
+    expect(sent(socket, "unfollow").filter((message) => message.sessionId === THIRD)).toHaveLength(
+      1,
+    );
+    // Closing a tab that is not in front leaves the one in front alone.
+    await client.closeTab(SESSION);
+    expect(client.tabs).toEqual([OTHER]);
+    expect(client.opened).toBe(OTHER);
+    // The last tab closed leaves nothing on screen.
+    await client.closeTab(OTHER);
+    expect(client.tabs).toEqual([]);
+    expect(client.opened).toBeUndefined();
+  });
+
+  it("parking keeps the tab and its state while showing the list", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    await client.open(SESSION);
+    await client.open(OTHER);
+    await client.park();
+    expect(client.opened).toBeUndefined();
+    expect(client.tabs).toEqual([SESSION, OTHER]);
+    expect(sent(socket, "unfollow").at(-1)).toMatchObject({ sessionId: OTHER });
+    const pages = sent(socket, "events").length;
+    await client.open(SESSION);
+    expect(sent(socket, "events").length).toBe(pages);
   });
 });

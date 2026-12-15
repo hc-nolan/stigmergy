@@ -30,12 +30,12 @@ export const PAGE_SIZE = 20;
 /** One session's transcript, as far as this client has read it. */
 export class Transcript {
   events = $state<StoredEvent[]>([]);
+  /** Whether the newest page has been read. */
+  read = false;
   /** Events exist before the first one held: scrolling up has somewhere to go. */
   older = $state(false);
   /** The newest `seq` applied: every arriving event is placed against this. */
   last = 0;
-  /** Where the newest page ended, which is the `seq` a follow starts after. */
-  tail = 0;
 }
 
 export type Connection = "connecting" | "open" | "closed";
@@ -59,6 +59,8 @@ export class HubClient {
   harnesses = $state<HarnessInfo[]>([]);
   /** The session on screen, if one is. */
   opened = $state<SessionId | undefined>(undefined);
+  /** The sessions kept open as tabs, in the order they were opened. */
+  tabs = $state<SessionId[]>([]);
 
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
   /**
@@ -75,6 +77,10 @@ export class HubClient {
   readonly #models = new SvelteMap<HarnessName, ModelInfo[]>();
   #socket: WebSocket | undefined;
   #ids = 0;
+  /** Counts `open` calls, so an earlier call that was waiting on a page does not follow later. */
+  #opens = 0;
+  /** The newest page being read for a session, shared by any open that needs it. */
+  readonly #reading = new Map<SessionId, Promise<void>>();
   /**
    * The requests waiting for a reply, by the id this client minted. Held as objects rather than as
    * bare functions so the reply is delivered by a named call, not by invoking whatever the hub's
@@ -183,47 +189,87 @@ export class HubClient {
   }
 
   /**
-   * Open a session: its newest page, then a follow from that page's `tail`. A second open of the
-   * same session is a no-op — its follow is already live.
+   * Show a session, adding a tab if it is not open yet. The newest page is read once; switching
+   * back to a parked tab only follows from the newest event this client already has.
    */
   async open(sessionId: SessionId): Promise<void> {
     if (this.opened === sessionId) return;
     const previous = this.opened;
     this.opened = sessionId;
+    this.#opens += 1;
+    const opens = this.#opens;
     this.problem = undefined;
-    // A session nobody is looking at does not need its events streamed to this page.
+    // Stop streaming the previous tab. A parked tab keeps its state, but an answer that arrives
+    // while it is parked should still count as unread.
     if (previous !== undefined) {
       void this.#request((id) => ({ type: "unfollow", id, sessionId: previous }));
     }
+    if (!this.tabs.includes(sessionId)) this.tabs.push(sessionId);
     const transcript = this.transcript(sessionId);
-    if (transcript.tail === 0 && transcript.events.length === 0) {
-      const reply = await this.#request((id) => ({
-        type: "events",
-        id,
-        query: { sessionId, limit: PAGE_SIZE },
-      }));
-      if (reply.type === "page") this.#applyTail(transcript, reply.page);
-      else this.problem = failed(reply);
-    }
-    // A faster switch opened another session while this page was in flight: that session is now
-    // the one followed, and following this one would leave a live follow on a session nobody is
-    // looking at.
-    if (this.opened !== sessionId) return;
-    // Following from the tail hands over whatever landed between the page and this line: the hub
-    // catches up from the log before it streams to the connection, so nothing in between is lost.
+    await this.#readTail(sessionId, transcript);
+    // Another open ran while this page was in flight: that call owns the view now, even if it is
+    // this same session again.
+    if (this.opened !== sessionId || this.#opens !== opens) return;
+    // Follow from the newest event we already have, so the hub sends only what arrived while this
+    // tab was parked.
     const followed = await this.#request((id) => ({
       type: "follow",
       id,
       sessionId,
-      after: transcript.tail,
+      after: transcript.last,
     }));
     if (followed.type === "error") this.problem = failed(followed);
   }
 
-  /** Stop showing a session, and stop following it. */
-  async close(): Promise<void> {
+  /** Read a session's newest page once; another open waiting on it shares the same request. */
+  async #readTail(sessionId: SessionId, transcript: Transcript): Promise<void> {
+    if (transcript.read) return;
+    let pending = this.#reading.get(sessionId);
+    if (pending === undefined) {
+      pending = (async () => {
+        const reply = await this.#request((id) => ({
+          type: "events",
+          id,
+          query: { sessionId, limit: PAGE_SIZE },
+        }));
+        if (reply.type === "page") this.#applyTail(transcript, reply.page);
+        else this.problem = failed(reply);
+      })().finally(() => {
+        this.#reading.delete(sessionId);
+      });
+      this.#reading.set(sessionId, pending);
+    }
+    await pending;
+  }
+
+  /**
+   * Hide the session in front and stop following it, keeping its tab open. Used by the phone's back
+   * button.
+   */
+  async park(): Promise<void> {
     const sessionId = this.opened;
     if (sessionId === undefined) return;
+    this.opened = undefined;
+    this.problem = undefined;
+    await this.#request((id) => ({ type: "unfollow", id, sessionId }));
+  }
+
+  /**
+   * Close a tab: the session keeps running on the hub, this page stops keeping it. Closing the
+   * tab in front falls back to the newest tab left.
+   */
+  async closeTab(sessionId: SessionId): Promise<void> {
+    const wasOpened = this.opened === sessionId;
+    this.tabs = this.tabs.filter((held) => held !== sessionId);
+    if (!wasOpened) return;
+    const next = this.tabs.at(-1);
+    if (next !== undefined) {
+      // Not through `opened = undefined`: that would hide the panes for a frame on a phone, and
+      // an open the operator started meanwhile would be replaced. `open` sets the next tab in
+      // front at once and unfollows this one because it is still `opened` when it is called.
+      await this.open(next);
+      return;
+    }
     this.opened = undefined;
     await this.#request((id) => ({ type: "unfollow", id, sessionId }));
   }
@@ -384,9 +430,9 @@ export class HubClient {
   /** The newest page: the tail page's last `seq` is the cursor a follow starts after. */
   #applyTail(transcript: Transcript, page: EventPage): void {
     for (const event of page.events) this.#insert(transcript, event);
-    transcript.tail = page.tail;
     transcript.last = page.tail;
     transcript.older = page.older;
+    transcript.read = true;
   }
 
   /** Hold one event, dropping the deltas it replaces (ADR 0017). */
