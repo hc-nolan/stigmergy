@@ -77,6 +77,10 @@ export class HubClient {
   readonly #models = new SvelteMap<HarnessName, ModelInfo[]>();
   #socket: WebSocket | undefined;
   #ids = 0;
+  /** Counts `open` calls, so an earlier call that was waiting on a page does not follow later. */
+  #opens = 0;
+  /** The newest page being read for a session, shared by any open that needs it. */
+  readonly #reading = new Map<SessionId, Promise<void>>();
   /**
    * The requests waiting for a reply, by the id this client minted. Held as objects rather than as
    * bare functions so the reply is delivered by a named call, not by invoking whatever the hub's
@@ -192,6 +196,8 @@ export class HubClient {
     if (this.opened === sessionId) return;
     const previous = this.opened;
     this.opened = sessionId;
+    this.#opens += 1;
+    const opens = this.#opens;
     this.problem = undefined;
     // Stop streaming the previous tab. A parked tab keeps its state, but an answer that arrives
     // while it is parked should still count as unread.
@@ -200,19 +206,10 @@ export class HubClient {
     }
     if (!this.tabs.includes(sessionId)) this.tabs.push(sessionId);
     const transcript = this.transcript(sessionId);
-    if (!transcript.read) {
-      const reply = await this.#request((id) => ({
-        type: "events",
-        id,
-        query: { sessionId, limit: PAGE_SIZE },
-      }));
-      if (reply.type === "page") this.#applyTail(transcript, reply.page);
-      else this.problem = failed(reply);
-    }
-    // A faster switch opened another session while this page was in flight: that session is now
-    // the one followed, and following this one would leave a live follow on a session nobody is
-    // looking at.
-    if (this.opened !== sessionId) return;
+    await this.#readTail(sessionId, transcript);
+    // Another open ran while this page was in flight: that call owns the view now, even if it is
+    // this same session again.
+    if (this.opened !== sessionId || this.#opens !== opens) return;
     // Follow from the newest event we already have, so the hub sends only what arrived while this
     // tab was parked.
     const followed = await this.#request((id) => ({
@@ -222,6 +219,27 @@ export class HubClient {
       after: transcript.last,
     }));
     if (followed.type === "error") this.problem = failed(followed);
+  }
+
+  /** Read a session's newest page once; another open waiting on it shares the same request. */
+  async #readTail(sessionId: SessionId, transcript: Transcript): Promise<void> {
+    if (transcript.read) return;
+    let pending = this.#reading.get(sessionId);
+    if (pending === undefined) {
+      pending = (async () => {
+        const reply = await this.#request((id) => ({
+          type: "events",
+          id,
+          query: { sessionId, limit: PAGE_SIZE },
+        }));
+        if (reply.type === "page") this.#applyTail(transcript, reply.page);
+        else this.problem = failed(reply);
+      })().finally(() => {
+        this.#reading.delete(sessionId);
+      });
+      this.#reading.set(sessionId, pending);
+    }
+    await pending;
   }
 
   /**

@@ -286,6 +286,53 @@ describe("tabs", () => {
     );
   });
 
+  it("does not read a tab's page twice when a switch returns before it arrives", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    const answer = socket.responder;
+    let release: (() => void) | undefined;
+    socket.responder = (message) => {
+      if (
+        message.type === "events" &&
+        (message.query as { sessionId: SessionId }).sessionId === SESSION &&
+        release === undefined
+      ) {
+        const id = message.id as number;
+        release = () =>
+          socket.answer({
+            type: "page",
+            id,
+            page: {
+              sessionId: SESSION,
+              events: [notice(1, "one"), notice(2, "two")],
+              tail: 2,
+              older: false,
+              newer: false,
+            },
+          });
+        return undefined;
+      }
+      return answer?.(message);
+    };
+
+    const first = client.open(SESSION);
+    await client.open(OTHER);
+    const back = client.open(SESSION);
+    release?.();
+    await Promise.all([first, back]);
+
+    expect(
+      sent(socket, "events").filter(
+        (message) => (message.query as { sessionId: SessionId }).sessionId === SESSION,
+      ),
+    ).toHaveLength(1);
+    expect(client.transcript(SESSION).events).toHaveLength(2);
+    expect(sent(socket, "follow").filter((message) => message.sessionId === SESSION)).toHaveLength(
+      1,
+    );
+    expect(client.opened).toBe(SESSION);
+  });
+
   it("keeps every tab that is opened", async () => {
     const { client, socket } = await connected();
     tabHub(socket);
