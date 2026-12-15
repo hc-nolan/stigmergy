@@ -402,3 +402,142 @@ test("says so when the agent is stopped on a dialog only the host can answer", a
   await expect(desk).not.toContainText("waiting on a dialogue");
   await expect(page.getByTestId("session-status")).toHaveText("idle");
 });
+
+test("keeps three sessions open, each with its own scroll and draft", async ({
+  page,
+}, testInfo) => {
+  // It spawns two sessions, so it runs in the wide project only and after the seeded-session tests.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks two rows into the shared hub");
+
+  const problems = watch(page);
+  /** How many `events` requests the page has sent, straight off its socket. */
+  let reads = 0;
+  page.on("websocket", (socket) => {
+    socket.on("framesent", (frame) => {
+      const text = typeof frame.payload === "string" ? frame.payload : String(frame.payload);
+      try {
+        if ((JSON.parse(text) as { type?: string }).type === "events") reads += 1;
+      } catch {
+        // A frame this test cannot read is not one it counts.
+      }
+    });
+  });
+
+  await page.goto("/");
+  const visible = (id: string) => page.locator(`[data-testid="${id}"]:visible`);
+
+  // The seeded session is the oldest row the hub lists, whatever the other tests spawned. Earlier
+  // specs have added turns to it, so wait for a row rather than for a particular seeded prompt.
+  const seeded = page.getByTestId("session-row").first();
+  await seeded.click();
+  await expect(visible("transcript")).toBeVisible();
+  await expect(visible("message-user").first()).toBeVisible();
+
+  for (const dir of ["docs", "scripts"]) {
+    await page.getByTestId("new-session").click();
+    const form = page.getByTestId("new-session-form");
+    await expect(form).toBeVisible();
+    await form.getByTestId("harness-picker").selectOption("pi");
+    await form.getByTestId("cwd-input").fill(join(process.cwd(), dir));
+    await form.getByTestId("spawn-button").click();
+    await expect(visible("transcript")).toBeVisible();
+  }
+
+  // A short window makes every transcript scroll, so "keeps its scroll" is a real position even
+  // on a session with one turn in it.
+  await page.setViewportSize({ width: 1536, height: 240 });
+
+  const drafts = new Map<string, string>();
+  const positions = new Map<string, number>();
+  const offsets = new Map([
+    [SEED_DIR, 31],
+    ["docs", 43],
+    ["scripts", 57],
+  ]);
+  for (const title of [SEED_DIR, "docs", "scripts"]) {
+    await page.getByTestId("tab").filter({ hasText: title }).click();
+    const transcript = visible("transcript");
+    await expect(transcript).toBeVisible();
+    const composer = visible("composer");
+    await composer.fill(`${typed(testInfo.project.name)} in ${title}`);
+    await composer.press("Enter");
+    // The fake pi's turn stops on its permission card: the session is mid-turn and stays there.
+    await expect(visible("permission-card").last()).toBeVisible();
+    // Let the transcript settle on the card before taking a position in it.
+    await transcript.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    const offset = offsets.get(title) ?? 0;
+    await transcript.evaluate((element, top) => {
+      element.scrollTop = top;
+    }, offset);
+    await transcript.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    const position = await transcript.evaluate((element) => ({
+      top: element.scrollTop,
+      max: element.scrollHeight - element.clientHeight,
+    }));
+    expect(position.max, `the transcript in ${title} scrolls`).toBeGreaterThan(offset);
+    expect(position.top).toBe(offset);
+    positions.set(title, position.top);
+    const draft = `still typing in ${title}`;
+    await composer.fill(draft);
+    drafts.set(title, draft);
+  }
+
+  const before = reads;
+  // Round the three tabs: each comes back on its own scroll position and its own draft, and none
+  // of them asks the hub for its transcript again (G1: page by cursor, never a refill).
+  for (const title of ["docs", "scripts", SEED_DIR, "docs", SEED_DIR]) {
+    await page.getByTestId("tab").filter({ hasText: title }).click();
+    const transcript = visible("transcript");
+    await expect(transcript).toBeVisible();
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(positions.get(title));
+    await expect(visible("composer")).toHaveValue(drafts.get(title) ?? "");
+  }
+  expect(reads).toBe(before);
+
+  // Settle each turn so the shared hub is not left holding three open cards.
+  await page.setViewportSize({ width: 1536, height: 960 });
+  for (const title of [SEED_DIR, "docs", "scripts"]) {
+    await page.getByTestId("tab").filter({ hasText: title }).click();
+    const card = visible("permission-card").last();
+    await card.getByRole("button", { name: "Allow" }).click();
+    await expect(visible("session-status")).toHaveText("idle");
+  }
+  expect(problems).toEqual([]);
+});
+
+test("keeps a session's scroll and draft across the way back to the list", async ({
+  page,
+}, testInfo) => {
+  // The Sessions back button is the phone's, and the phone does not spawn: this runs on the seeded
+  // session alone, after the other phone tests have already added their turns to it.
+  test.skip(testInfo.project.name !== "phone", "the Sessions back button is the phone's");
+
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const transcript = page.getByTestId("transcript");
+  await expect(transcript).toBeVisible();
+  await expect(page.getByTestId("message-user").first()).toBeVisible();
+
+  await transcript.evaluate((element) => {
+    element.scrollTop = 30;
+  });
+  const position = await transcript.evaluate((element) => ({
+    top: element.scrollTop,
+    max: element.scrollHeight - element.clientHeight,
+  }));
+  expect(position.max, "the seeded transcript scrolls").toBeGreaterThan(30);
+  expect(position.top).toBe(30);
+
+  const composer = page.getByTestId("composer");
+  await composer.fill("a draft kept across the list");
+  await page.getByRole("button", { name: "Sessions" }).click();
+  await expect(page.getByTestId("session-list")).toBeVisible();
+  await page.getByTestId("session-row").first().click();
+  await expect(transcript).toBeVisible();
+  await expect(composer).toHaveValue("a draft kept across the list");
+  await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(30);
+});

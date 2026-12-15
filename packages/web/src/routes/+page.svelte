@@ -1,17 +1,13 @@
 <script lang="ts">
-// The one page. It holds the client, and it lays the session list and the open session out for a
-// phone first: one pane at a time, and both panes from a desk's width up.
-import type { ClientCommand, HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
+// The one page. It holds the client, and it lays the session list and the open sessions out for a
+// phone first: one pane at a time, and both panes from a desk's width up. Each open session keeps
+// its own component mounted and parked, so switching is a hide and a show, not a rebuild.
+import type { HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
-import Composer from "../lib/Composer.svelte";
-import { drives } from "../lib/controls.ts";
 import { HubClient } from "../lib/hub.svelte.ts";
-import Options from "../lib/Options.svelte";
-import Queue from "../lib/Queue.svelte";
-import Reported from "../lib/Reported.svelte";
-import { buildRows } from "../lib/rows.ts";
 import SessionList from "../lib/SessionList.svelte";
-import Transcript from "../lib/Transcript.svelte";
+import SessionPane from "../lib/SessionPane.svelte";
+import TabStrip from "../lib/TabStrip.svelte";
 
 const hub = new HubClient();
 
@@ -20,49 +16,6 @@ const hub = new HubClient();
 onMount(() => {
   void hub.connect();
 });
-
-const session = $derived(hub.sessions.find((held) => held.id === hub.opened));
-const transcript = $derived(hub.opened === undefined ? undefined : hub.transcript(hub.opened));
-const rows = $derived(transcript === undefined ? [] : buildRows(transcript.events));
-const queued = $derived(hub.opened === undefined ? [] : hub.queue(hub.opened));
-/** What the agent says it offers, for the pickers: empty until it has said, which is shown. */
-const options = $derived(hub.options(hub.opened));
-
-async function command(given: ClientCommand): Promise<void> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return;
-  await hub.command(sessionId, given);
-}
-
-async function prompt(text: string): Promise<boolean> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return false;
-  return hub.command(sessionId, { type: "prompt", text });
-}
-
-async function editQueued(id: string, text: string): Promise<boolean> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return false;
-  return hub.queueCommand(sessionId, { type: "queueEdit", id, text });
-}
-
-async function removeQueued(id: string): Promise<boolean> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return false;
-  return hub.queueCommand(sessionId, { type: "queueRemove", id });
-}
-
-async function steerQueued(id: string): Promise<boolean> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return false;
-  return hub.queueCommand(sessionId, { type: "queueSteer", id });
-}
-
-async function steer(text: string): Promise<boolean> {
-  const sessionId = hub.opened;
-  if (sessionId === undefined) return false;
-  return hub.command(sessionId, { type: "steer", text });
-}
 
 async function spawn(harness: HarnessName, cwd: string, model?: string): Promise<void> {
   const sessionId = await hub.spawn(harness, cwd, model);
@@ -98,56 +51,26 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
   </div>
 
   <main class="session">
-    {#if session === undefined || transcript === undefined}
+    {#if hub.tabs.length === 0}
       <p class="empty">Choose a session to read.</p>
     {:else}
-      <header class="head">
-        <button type="button" class="back" onclick={() => void hub.close()}>Sessions</button>
-        <div class="about">
-          <h2>{session.title}</h2>
-          <p class="meta">
-            {session.host} · {session.harness} ·
-            <span data-testid="session-status">{session.busy ? "working" : session.status}</span>
-          </p>
-        </div>
-        {#if drives(session.capabilities, "abort")}
-          <button type="button" onclick={() => void command({ type: "abort" })}>Abort</button>
+      <TabStrip
+        tabs={hub.tabs}
+        opened={hub.opened}
+        sessions={hub.sessions}
+        onopen={(sessionId) => void hub.open(sessionId)}
+        onclose={(sessionId) => void hub.closeTab(sessionId)}
+      />
+      <div class="panes">
+        {#each hub.tabs as id (id)}
+          <div class="pane" class:parked={hub.opened !== id} inert={hub.opened !== id}>
+            <SessionPane {hub} sessionId={id} />
+          </div>
+        {/each}
+        {#if hub.opened === undefined}
+          <p class="empty">Choose a session to read.</p>
         {/if}
-      </header>
-
-      <Options
-        {session}
-        models={options.models}
-        thinkingLevels={options.thinkingLevels}
-        onmodel={(value) => void command({ type: "model", value })}
-        onthinking={(level) => void command({ type: "thinking", level })}
-      />
-
-      <Reported capabilities={session.capabilities} />
-
-      {#if hub.problem !== undefined}
-        <p class="problem" data-testid="problem">{hub.problem}</p>
-      {/if}
-
-      <Transcript
-        {rows}
-        older={transcript.older}
-        onolder={() => hub.older(session.id)}
-        oncommand={command}
-      />
-      <Queue
-        items={queued}
-        capabilities={session.capabilities}
-        onedit={editQueued}
-        onremove={removeQueued}
-        onsteer={steerQueued}
-      />
-      <Composer
-        onsend={prompt}
-        onsteer={steer}
-        capabilities={session.capabilities}
-        busy={session.busy}
-      />
+      </div>
     {/if}
   </main>
 </div>
@@ -223,29 +146,59 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
   .session {
     display: flex;
     flex-direction: column;
-    /* Both panes are row 2, under the banner: a phone shows one at a time and a desk shows the
-       two columns side by side. Without this the session pane auto-places into the banner's row,
-       where it has no fixed height and its own scroll has nothing to fill. */
+    /* Both panes are row 2 of one column on a phone, and the two columns of a desk's width up:
+       the hidden pane keeps its box, so a parked transcript keeps its scroll offset. */
+    grid-column: 1;
     grid-row: 2;
     min-height: 0;
     min-width: 0;
   }
 
+  .panes {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  /* A parked tab keeps its box and its scroll offset, and is out of sight and out of the tab order. */
+  .pane.parked {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .list {
     display: flex;
+    grid-column: 1;
     grid-row: 2;
     min-height: 0;
     min-width: 0;
     overflow: hidden;
   }
 
+  /* Hidden without leaving the grid: a display:none ancestor would throw away the scroll offset
+     of every parked transcript on the way back to the list (ADR 0040). */
   .app:not(.open) .session {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
   }
 
   /* One pane at a time on a phone: the list gives way to the transcript it opened. */
   .app.open .list {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
   }
 
   .empty {
@@ -253,51 +206,6 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
     padding: 1rem;
     color: var(--quiet);
     text-align: center;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.6rem 0.75rem;
-    border-bottom: 1px solid var(--line);
-    min-width: 0;
-  }
-
-  .about {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 1rem;
-    overflow-wrap: anywhere;
-  }
-
-  .meta {
-    margin: 0;
-    font-size: 0.8rem;
-    color: var(--quiet);
-    overflow-wrap: anywhere;
-  }
-
-  .problem {
-    margin: 0;
-    padding: 0.4rem 0.75rem;
-    font-size: 0.8rem;
-    color: var(--error);
-    border-bottom: 1px solid var(--line);
-    overflow-wrap: anywhere;
-  }
-
-  button {
-    font: inherit;
-    padding: 0.35rem 0.7rem;
-    border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--surface);
-    color: inherit;
   }
 
   @media (min-width: 900px) {
@@ -316,11 +224,8 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
     /* A desk has room for both panes, and keeps the list while a session is open. */
     .app.open .list,
     .app:not(.open) .session {
-      display: flex;
-    }
-
-    .back {
-      display: none;
+      visibility: visible;
+      pointer-events: auto;
     }
   }
 </style>

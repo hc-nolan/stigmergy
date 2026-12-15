@@ -44,6 +44,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0037](0037-a-usage-row-is-priced-by-its-turn.md)    | A usage row is priced by its own turn, and called an estimate          |
 | [0038](0038-the-model-and-its-levels.md)             | The model and its levels are live state, asked of the agent            |
 | [0039](0039-one-account-of-capabilities.md)          | One account of which capability has a control, and what reports itself |
+| [0040](0040-tabs-park-the-session-view.md)           | Tabs park the session view, and only the tab in front is followed      |
 
 New records copy this shape:
 

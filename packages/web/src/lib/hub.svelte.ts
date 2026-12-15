@@ -27,15 +27,18 @@ import { SvelteMap } from "svelte/reactivity";
 /** How many events one page asks for: a screenful or so, so a long transcript pages back. */
 export const PAGE_SIZE = 20;
 
+/** How many sessions the page keeps open at once, ported from v0.1's TABS_MAX. */
+export const TABS_MAX = 4;
+
 /** One session's transcript, as far as this client has read it. */
 export class Transcript {
   events = $state<StoredEvent[]>([]);
+  /** Whether the newest page has been read: before that this client holds nothing at all. */
+  read = false;
   /** Events exist before the first one held: scrolling up has somewhere to go. */
   older = $state(false);
   /** The newest `seq` applied: every arriving event is placed against this. */
   last = 0;
-  /** Where the newest page ended, which is the `seq` a follow starts after. */
-  tail = 0;
 }
 
 export type Connection = "connecting" | "open" | "closed";
@@ -59,6 +62,8 @@ export class HubClient {
   harnesses = $state<HarnessInfo[]>([]);
   /** The session on screen, if one is. */
   opened = $state<SessionId | undefined>(undefined);
+  /** The sessions this page keeps open, in the order they were opened: one parked tab each. */
+  tabs = $state<SessionId[]>([]);
 
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
   /**
@@ -183,20 +188,28 @@ export class HubClient {
   }
 
   /**
-   * Open a session: its newest page, then a follow from that page's `tail`. A second open of the
-   * same session is a no-op — its follow is already live.
+   * Open a session in front of the others: its tab joins the page, its newest page is read once,
+   * then it is followed from the newest `seq` this client holds. Switching to a tab the page
+   * already keeps asks for nothing it has — only what landed while it was parked (G1). A second
+   * open of the session already in front is a no-op — its follow is already live.
    */
   async open(sessionId: SessionId): Promise<void> {
     if (this.opened === sessionId) return;
     const previous = this.opened;
     this.opened = sessionId;
     this.problem = undefined;
-    // A session nobody is looking at does not need its events streamed to this page.
+    // Only the tab in front is streamed: a parked tab keeps its component state, and an answer
+    // that lands while nobody is looking at it still marks the session unread (ADR 0029).
     if (previous !== undefined) {
       void this.#request((id) => ({ type: "unfollow", id, sessionId: previous }));
     }
+    if (!this.tabs.includes(sessionId)) {
+      this.tabs.push(sessionId);
+      // Bound the set the way v0.1 did: the tab opened longest ago is the one whose state goes.
+      if (this.tabs.length > TABS_MAX) this.tabs = this.tabs.slice(-TABS_MAX);
+    }
     const transcript = this.transcript(sessionId);
-    if (transcript.tail === 0 && transcript.events.length === 0) {
+    if (!transcript.read) {
       const reply = await this.#request((id) => ({
         type: "events",
         id,
@@ -209,21 +222,45 @@ export class HubClient {
     // the one followed, and following this one would leave a live follow on a session nobody is
     // looking at.
     if (this.opened !== sessionId) return;
-    // Following from the tail hands over whatever landed between the page and this line: the hub
-    // catches up from the log before it streams to the connection, so nothing in between is lost.
+    // Follow from the newest `seq` held, not from the tail page's cursor: a tab that was parked
+    // keeps its events, so the hub sends only what landed since and never re-reads history.
     const followed = await this.#request((id) => ({
       type: "follow",
       id,
       sessionId,
-      after: transcript.tail,
+      after: transcript.last,
     }));
     if (followed.type === "error") this.problem = failed(followed);
   }
 
-  /** Stop showing a session, and stop following it. */
-  async close(): Promise<void> {
+  /**
+   * Stop showing the session in front: keep its tab and parked component state, and stop
+   * following it. The phone's way back to the list.
+   */
+  async park(): Promise<void> {
     const sessionId = this.opened;
     if (sessionId === undefined) return;
+    this.opened = undefined;
+    this.problem = undefined;
+    await this.#request((id) => ({ type: "unfollow", id, sessionId }));
+  }
+
+  /**
+   * Close a tab: the session keeps running on the hub, this page stops keeping it. Closing the
+   * tab in front falls back to the newest tab left.
+   */
+  async closeTab(sessionId: SessionId): Promise<void> {
+    const wasOpened = this.opened === sessionId;
+    this.tabs = this.tabs.filter((held) => held !== sessionId);
+    if (!wasOpened) return;
+    const next = this.tabs.at(-1);
+    if (next !== undefined) {
+      // Not through `opened = undefined`: that would hide the panes for a frame on a phone, and
+      // an open the operator started meanwhile would be replaced. `open` sets the next tab in
+      // front at once and unfollows this one because it is still `opened` when it is called.
+      await this.open(next);
+      return;
+    }
     this.opened = undefined;
     await this.#request((id) => ({ type: "unfollow", id, sessionId }));
   }
@@ -384,9 +421,9 @@ export class HubClient {
   /** The newest page: the tail page's last `seq` is the cursor a follow starts after. */
   #applyTail(transcript: Transcript, page: EventPage): void {
     for (const event of page.events) this.#insert(transcript, event);
-    transcript.tail = page.tail;
     transcript.last = page.tail;
     transcript.older = page.older;
+    transcript.read = true;
   }
 
   /** Hold one event, dropping the deltas it replaces (ADR 0017). */
