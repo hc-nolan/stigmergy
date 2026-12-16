@@ -46,6 +46,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0039](0039-one-account-of-capabilities.md)                | One account of which capability has a control, and what reports itself      |
 | [0040](0040-tabs-park-the-session-view.md)                 | Tabs keep the session view mounted, and only the tab in front is followed   |
 | [0041](0041-the-session-cost-lives-in-the-details-rail.md) | The session's running cost lives in the details rail, not on each usage row |
+| [0042](0042-the-pty-harness.md)                            | The pty harness: a companion owns the terminal, and its transcript is bytes |
 
 New records copy this shape:
 

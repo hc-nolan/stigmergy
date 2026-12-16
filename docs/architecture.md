@@ -140,7 +140,10 @@ serves it by byte offset. Each line is a record `{dir: "in" | "out" | "err", ts,
 appends an `exit` record when the agent ends. `relay.input` is logged before it is written to the
 agent, because operator input (a prompt the translator echoes as a user message, a permission or
 question answer, a mode switch) would otherwise reach the agent and nowhere else, and a reindex would
-lose it. A pty's byte chunks use the same record. The hub's `harness/<name>/hub` translator turns raw
+lose it. The one exception is a terminal's keystrokes: a frame sent `unlogged` is recorded as a stub
+with its time and length and no bytes, because nothing is translated from it and it can hold a
+password ([ADR 0042](decisions/0042-the-pty-harness.md)). A terminal's output is logged like any
+other frame. The hub's `harness/<name>/hub` translator turns raw
 frames into wire events and records `raw_offset` alongside them; after a restart, translation resumes
 exactly where it stopped.
 
