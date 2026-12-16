@@ -108,6 +108,10 @@ Rules the companion keeps, each with the test that holds it:
 - **`models`, though, is driven.** `discover()` asks the companion's own `models` request, the reply
   becomes a live patch (`value`, `displayName`, and the wire id as `resolvedModel`), and a switch
   travels as a `setModel` request. A model is not a credential: auth and endpoints stay the host's.
+- **`slashCommands` is driven the same way.** `discover()` also asks the companion's `commands`
+  request, which answers from `supportedCommands()`; the list (`name`, `description`,
+  `argumentHint`) rides the same live patch to the composer's menu. A chosen command is sent as
+  prompt text (`/name args`), which the CLI expands itself.
 
 ## What it reuses instead of inventing
 

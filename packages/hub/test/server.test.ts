@@ -1216,8 +1216,41 @@ describe("a prompt too long for one record", () => {
       "message",
     ).find((event) => event.role === "user");
     expect(asked?.text).toBe(text);
+    // The image is in the stored message, so a page loaded later shows it with nothing else to ask.
+    expect(asked?.images).toEqual([{ mimeType: "image/png", data: image }]);
     // And the agent itself is answering it, which it cannot do for a prompt it never read whole.
     await untilEvent(wire, (event) => event.type === "status" && event.status === "running");
+  }, 30_000);
+
+  it("gives pi the image as a typed block, which is the only shape it reads", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    const png = { mimeType: "image/png", data: "iVBORw==", name: "shot.png" };
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "", images: [png] },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    expect(lastInFrame(opened.host.logPath(opened.session.id))).toEqual({
+      type: "prompt",
+      message: "",
+      images: [{ type: "image", mimeType: "image/png", data: "iVBORw==" }],
+    });
+    // An image with no words is still the operator's message, and the transcript keeps it.
+    await untilLogged(opened, (events) =>
+      events.some((event) => event.type === "message" && event.role === "user"),
+    );
+    const asked = kinds(
+      opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events,
+      "message",
+    ).find((event) => event.role === "user");
+    expect(asked).toMatchObject({
+      text: "",
+      images: [{ mimeType: "image/png", data: "iVBORw==" }],
+    });
   }, 30_000);
 });
 
@@ -1413,6 +1446,45 @@ describe("a harness with a companion", () => {
     expect(getSession(opened.db, sessionId)?.harness).toBe("claude");
   }, 30_000);
 
+  it("puts a pasted image in the prompt, and keeps it in the transcript", async () => {
+    const opened = await open({
+      spawn: false,
+      registry: new HarnessRegistry([piHarness, withFakeCompanion()]),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+    wire.send({ type: "spawn", id: 1, harness: "claude", cwd: opened.iso.home });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    const png = { mimeType: "image/png", data: "iVBORw==" };
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId,
+      command: { type: "prompt", text: "why is this red?", images: [png] },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+
+    expect(lastInFrame(opened.host.logPath(sessionId))).toEqual({
+      type: "prompt",
+      content: [
+        { type: "text", text: "why is this red?" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw==" } },
+      ],
+    });
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "idle");
+    // A reload reads the log, not the live frames, so the image has to be in the stored message.
+    const asked = kinds(opened.log.page({ sessionId, limit: MAX_PAGE }).events, "message").find(
+      (event) => event.role === "user",
+    );
+    expect(asked).toMatchObject({ text: "why is this red?", images: [png] });
+  }, 30_000);
+
   it("answers a question the agent asked, and the turn goes on", async () => {
     // A questionnaire is the one card whose answer is not a verdict: the hub holds the card, the
     // client sends index-keyed answers, and the harness turns them into the frame the agent reads
@@ -1569,6 +1641,16 @@ describe("a harness with a companion", () => {
         .at(-1)
         ?.models.map((model) => model.value),
     ).toEqual(["default", "fake-opus"]);
+    // The SDK's slash commands come back on the same frame, for the composer's menu.
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "options" && frame.sessionId === sessionId && frame.commands.length > 0,
+      ),
+    );
+    expect(wire.of("options").at(-1)?.commands).toEqual([
+      { name: "fake-skill", description: "A skill the fake knows" },
+    ]);
 
     // The CLI reports the model it resolved on the first turn, not at startup.
     wire.send({ type: "command", id: 3, sessionId, command: { type: "prompt", text: "hello" } });
@@ -1714,9 +1796,27 @@ describe("the model and the thinking level", () => {
       expect.arrayContaining([
         "get_available_models",
         "get_available_thinking_levels",
+        "get_commands",
         "get_state",
       ]),
     );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "options" &&
+          frame.sessionId === opened.session.id &&
+          frame.commands.length > 0,
+      ),
+    );
+    // The commands ride the same frame as the lists, and an answer to one question keeps the
+    // others: the fake answers models, levels and commands in separate replies.
+    expect(wire.of("options").at(-1)).toMatchObject({
+      models: [{ value: "fake/fake-model" }, { value: "fake/other-model" }],
+      commands: [
+        { name: "skill:audit", description: "Full security audit", source: "skill" },
+        { name: "fix-tests", description: "Fix failing tests", source: "prompt" },
+      ],
+    });
     const options = wire.of("options").at(-1);
     expect(options?.models.map((model) => model.value)).toEqual([
       "fake/fake-model",
@@ -1724,6 +1824,44 @@ describe("the model and the thinking level", () => {
     ]);
     // Only the levels this build offers, in its own order: the fake has `high, low, off`.
     expect(options?.thinkingLevels).toEqual(["off", "low", "high"]);
+  }, 30_000);
+
+  it("asks again on the next attach while the commands are unanswered, and not once they are", async () => {
+    // pi without its command question: the models arrive, the commands never do.
+    const silent: Harness = {
+      ...piHarness,
+      discover: (session) => {
+        const frames = piHarness.discover?.(session);
+        if (!Array.isArray(frames)) return frames ?? { unsupported: true };
+        return frames.filter((held) => (held.frame as { type?: string }).type !== "get_commands");
+      },
+    };
+    const opened = await open({ registry: new HarnessRegistry([silent]) });
+    const count = (type: string) => asked(opened).filter((held) => held === type).length;
+    const first = await following(opened.hub, opened.session.id);
+    await first.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.models.length > 0),
+    );
+    expect(count("get_available_models")).toBe(1);
+
+    await following(opened.hub, opened.session.id);
+    await untilTrue(() => count("get_available_models") === 2);
+  }, 30_000);
+
+  it("does not ask again on attach once the agent has answered everything", async () => {
+    const opened = await open();
+    const count = (type: string) => asked(opened).filter((held) => held === type).length;
+    const first = await following(opened.hub, opened.session.id);
+    await first.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.commands.length > 0),
+    );
+    await untilTrue(() => count("get_state") === 1);
+
+    const second = await following(opened.hub, opened.session.id);
+    expect(second.of("options").at(-1)?.commands.length).toBeGreaterThan(0);
+    // Nothing to wait on for a question that should not be sent, so give a wrong one time to land.
+    await new Promise((done) => setTimeout(done, 300));
+    expect(count("get_available_models")).toBe(1);
   }, 30_000);
 
   it("shows what the agent reports it is running, not what the spawn asked for", async () => {

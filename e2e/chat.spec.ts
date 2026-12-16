@@ -93,6 +93,24 @@ test("fills the model and level pickers from what the agent reported", async ({ 
   await expect(page.getByTestId("thinking-picker")).toBeVisible();
 });
 
+test("lists the agent's slash commands when the composer starts with a slash", async ({ page }) => {
+  await openSession(page);
+
+  // The list is the agent's own answer to the hub's question. Choosing one fills the box and sends
+  // nothing, so the shared hub's transcript is left alone.
+  const box = page.getByTestId("composer");
+  await box.fill("/");
+  const menu = page.getByTestId("commands");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByTestId("command")).toHaveText([/\/skill:audit/, /\/fix-tests/]);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue("/fix-tests ");
+  await expect(menu).toBeHidden();
+});
+
 test("scrolls back to the first event", async ({ page }) => {
   await openSession(page);
   const transcript = page.getByTestId("transcript");
@@ -573,4 +591,57 @@ test("keeps a session's scroll and draft across the way back to the list", async
   await expect(transcript).toBeVisible();
   await expect(composer).toHaveValue("a draft kept across the list");
   await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(30);
+});
+
+/** A one-pixel PNG, so the browser has a real picture to decode. */
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("sends a pasted image, and shows it again after a reload, on a phone too", async ({
+  page,
+}, testInfo) => {
+  // It spawns a session, which the shared hub keeps: the wide project only, and it takes the phone's
+  // width itself once the page has reloaded.
+  test.skip(testInfo.project.name === "phone", "the spawn leaks a row into the shared hub");
+
+  await page.goto("/");
+  await page.getByTestId("new-session").click();
+  const form = page.getByTestId("new-session-form");
+  await expect(form).toBeVisible();
+  await form.getByTestId("harness-picker").selectOption("pi");
+  await form.getByTestId("cwd-input").fill(join(process.cwd(), "e2e"));
+  await form.getByTestId("spawn-button").click();
+  await expect(page.getByTestId("transcript")).toBeVisible();
+
+  const prompt = "what is in this picture?";
+  const composer = page.getByTestId("composer");
+  await composer.fill(prompt);
+  // A real paste needs the system clipboard; this hands the box the same event a paste would.
+  await composer.evaluate((box, data) => {
+    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    const clipboard = new DataTransfer();
+    clipboard.items.add(new File([bytes], "pixel.png", { type: "image/png" }));
+    box.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }),
+    );
+  }, PIXEL);
+  await expect(page.getByTestId("composer-images").locator("img")).toHaveCount(1);
+  await composer.press("Enter");
+
+  const mine = page.getByTestId("message-user").filter({ hasText: prompt });
+  await expect(mine.getByTestId("message-image")).toBeVisible();
+  await page.getByTestId("permission-card").last().getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByTestId("session-status")).toHaveText("idle");
+
+  // A reload starts from nothing but the hub's log, so the picture shown is the one the hub stored.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await page.getByTestId("session-row").filter({ hasText: "e2e" }).click();
+  const shown = page
+    .getByTestId("message-user")
+    .filter({ hasText: prompt })
+    .getByTestId("message-image");
+  await expect(shown).toBeVisible();
+  expect(await shown.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+  expect(await overflow(page), "the image on a phone").toBeLessThanOrEqual(0);
 });

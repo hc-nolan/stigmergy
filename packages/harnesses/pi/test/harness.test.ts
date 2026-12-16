@@ -86,7 +86,8 @@ describe("pi's harness", () => {
     ).toEqual({
       type: "prompt",
       message: "",
-      images: [{ data: "AAAA", mimeType: "image/png" }],
+      // pi reads an image without `type: "image"` as nothing at all.
+      images: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
     });
     expect(frameOf({ type: "steer", text: "instead" })).toEqual({
       type: "steer",
@@ -177,12 +178,13 @@ describe("pi's model and thinking controls", () => {
     });
   });
 
-  it("asks three questions when the hub has no list: models, levels, and what it is on", () => {
+  it("asks four questions when the hub has no list: models, levels, commands, what it is on", () => {
     // `get_state` is how a session that was already running reports the model and level it is
     // really on — the header reads that, never what a spawn asked for (ADR 0037).
     expect(piHarness.discover?.(session)).toEqual([
       { frame: { type: "get_available_models", id: "models" } },
       { frame: { type: "get_available_thinking_levels", id: "levels" } },
+      { frame: { type: "get_commands", id: "commands" } },
       { frame: { type: "get_state", id: "state" } },
     ]);
   });

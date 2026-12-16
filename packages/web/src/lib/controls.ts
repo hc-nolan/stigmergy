@@ -18,11 +18,13 @@ export interface Control {
 
 export const CONTROLS: readonly Control[] = [
   { capability: "steer", control: "Composer.svelte's send now, and Queue.svelte's" },
+  { capability: "images", control: "Composer.svelte's paste" },
   { capability: "abort", control: "+page.svelte's abort button" },
   { capability: "permissions", control: "PermissionCard.svelte, in Row.svelte" },
   { capability: "questions", control: "QuestionCard.svelte, in Row.svelte" },
   { capability: "models", control: "Options.svelte's picker, and SessionList.svelte's sheet" },
   { capability: "thinkingLevels", control: "Options.svelte's effort picker" },
+  { capability: "slashCommands", control: "Composer.svelte's command menu" },
 ];
 
 const DRIVEN: ReadonlySet<string> = new Set(CONTROLS.map((held) => held.capability));

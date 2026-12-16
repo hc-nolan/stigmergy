@@ -91,6 +91,7 @@ let details = $state(false);
         onsend={commands.prompt}
         onsteer={commands.steer}
         capabilities={session.capabilities}
+        commands={options.commands}
         busy={session.busy}
       />
     </div>

@@ -22,8 +22,6 @@ describe("the capability account", () => {
       "permissionModes",
       "fork",
       "resume",
-      "slashCommands",
-      "images",
       "subagents",
       "usageLimits",
     ]);
@@ -36,8 +34,8 @@ describe("the capability account", () => {
   });
 
   it("reads in the protocol's order, whatever order the harness declared", () => {
-    expect(undriven(["subagents", "fork", "images"])).toEqual(["fork", "images", "subagents"]);
-    expect(undriven(["images", "fork", "subagents"])).toEqual(["fork", "images", "subagents"]);
+    expect(undriven(["subagents", "fork", "resume"])).toEqual(["fork", "resume", "subagents"]);
+    expect(undriven(["resume", "fork", "subagents"])).toEqual(["fork", "resume", "subagents"]);
     // Names the protocol has never heard of are sorted after its own, whatever order they arrived.
     expect(undriven(["wetware", "teleport"])).toEqual(["teleport", "wetware"]);
     expect(undriven(["teleport", "wetware"])).toEqual(["teleport", "wetware"]);

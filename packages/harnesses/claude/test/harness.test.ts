@@ -121,6 +121,17 @@ describe("a command", () => {
         ],
       },
     ]);
+    // The API refuses an empty text block, so an image sent with no words goes on its own.
+    expect(
+      frames({ type: "prompt", text: "", images: [{ mimeType: "image/png", data: "AAAA" }] }),
+    ).toEqual([
+      {
+        type: "prompt",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+        ],
+      },
+    ]);
   });
 
   it("steers by interrupting and sending, because the CLI cannot fold a message into a turn", () => {
@@ -194,9 +205,10 @@ describe("claude's model control", () => {
     });
   });
 
-  it("asks the SDK for its list when the hub holds none", () => {
+  it("asks the SDK for its models and its commands when the hub holds none", () => {
     expect(claudeHarness.discover?.(session)).toEqual([
       { frame: { type: "request", id: "models", method: "models", params: {} } },
+      { frame: { type: "request", id: "commands", method: "commands", params: {} } },
     ]);
   });
 });

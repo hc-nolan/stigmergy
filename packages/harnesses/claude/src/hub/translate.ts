@@ -12,6 +12,8 @@
 // `host_exit`. A record this build does not know becomes one named notice — reported, not invented.
 
 import {
+  type CommandInfo,
+  type ImageAttachment,
   type LimitWindow,
   type LivePatch,
   type ModelInfo,
@@ -44,6 +46,7 @@ const MAX_RAW_CHARS = 4096;
 
 /** A deterministic request id, shared with the frames `harness.ts` writes: the log holds both. */
 export const MODELS_REQUEST = "models";
+export const COMMANDS_REQUEST = "commands";
 export const MODEL_REQUEST = "model";
 
 export interface TranslateState {
@@ -207,6 +210,10 @@ function onReply(draft: Draft, record: Json): void {
     if (items.length > 0) draft.live.models = items;
     return;
   }
+  if (record.id === COMMANDS_REQUEST) {
+    if (Array.isArray(record.result)) draft.live.commands = commandList(record.result);
+    return;
+  }
   if (record.id === MODEL_REQUEST) {
     if (draft.requestedModel !== undefined) reportModel(draft, draft.requestedModel);
     draft.requestedModel = undefined;
@@ -218,6 +225,28 @@ function reportModel(draft: Draft, model: string): void {
   if (draft.model === model) return;
   draft.model = model;
   draft.live.model = model;
+}
+
+/**
+ * The SDK's command entries as the composer completes them. A name is stored without its slash,
+ * because the composer adds one; a blank description or hint is left out.
+ */
+function commandList(raw: readonly unknown[]): CommandInfo[] {
+  const out: CommandInfo[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const command = entry as Json;
+    const name = str(command.name)?.replace(/^\//, "");
+    if (name === undefined || name.length === 0) continue;
+    const description = str(command.description);
+    const hint = str(command.argumentHint);
+    out.push({
+      name,
+      ...(description === undefined || description === "" ? {} : { description }),
+      ...(hint === undefined || hint === "" ? {} : { argumentHint: hint }),
+    });
+  }
+  return out;
 }
 
 /**
@@ -519,21 +548,33 @@ function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
 
   const content = record.content;
   const { text } = blocksToText(content);
-  // An image rides inside the prompt as a block with no words in it. A prompt of nothing but images
-  // still happened, so it says so rather than leaving a turn with no question in front of it.
-  const words = text.trim() === "" && hasImage(content) ? "(an image)" : text;
-  if (words.trim() === "") return;
+  const images = imagesOf(content);
+  // A prompt of nothing but a pasted image is still a message: the image is what it says.
+  if (text.trim() === "" && images.length === 0) return;
   draft.events.push({
     ts,
-    event: { type: "message", id: `u${offset}`, role: "user", text: words },
+    event: {
+      type: "message",
+      id: `u${offset}`,
+      role: "user",
+      text,
+      ...(images.length === 0 ? {} : { images }),
+    },
   });
 }
 
-/** Whether a prompt's content blocks carry an image, which is how a pasted screenshot arrives. */
-function hasImage(content: unknown): boolean {
-  return (
-    Array.isArray(content) && content.some((block) => (block as Json | undefined)?.type === "image")
-  );
+/** The base64 image blocks of a prompt, which is how a pasted screenshot arrives. */
+function imagesOf(content: unknown): ImageAttachment[] {
+  if (!Array.isArray(content)) return [];
+  const images: ImageAttachment[] = [];
+  for (const block of content) {
+    const source = (block as Json | undefined)?.source as Json | undefined;
+    if ((block as Json | undefined)?.type !== "image" || source?.type !== "base64") continue;
+    const data = str(source.data);
+    const mimeType = str(source.media_type);
+    if (data !== undefined && mimeType !== undefined) images.push({ data, mimeType });
+  }
+  return images;
 }
 
 function onAssistant(draft: Draft, record: Json, ts: number, offset: number): void {
