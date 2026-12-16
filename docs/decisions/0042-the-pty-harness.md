@@ -1,6 +1,6 @@
 # 0042. The pty harness: a companion owns the terminal, and its transcript is bytes
 
-Status: accepted · 2026-12-15 · M2
+Status: accepted · 2026-12-15 · M2 · in part superseded by [0043](0043-the-pty-harness-amended.md)
 
 ## Context
 
