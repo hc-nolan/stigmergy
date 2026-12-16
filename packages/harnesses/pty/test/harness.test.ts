@@ -58,9 +58,9 @@ describe("the pty harness", () => {
     expect(ptyHarness.command({ type: "key", key: "up" }, session)).toEqual([
       { frame: { t: "in", d: KEY_SEQUENCES.up }, unlogged: true },
     ]);
-    expect(ptyHarness.command({ type: "key", key: "hyper-q" }, session)).toEqual({
-      unsupported: true,
-    });
+    for (const key of ["hyper-q", "toString", "constructor", "__proto__"]) {
+      expect(ptyHarness.command({ type: "key", key }, session), key).toEqual({ unsupported: true });
+    }
   });
 
   it("refuses a line that carries an image, rather than sending it without one", () => {

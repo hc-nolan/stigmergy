@@ -106,7 +106,8 @@ export const ptyHarness: Harness = {
       case "input":
         return keys(cmd.text);
       case "key": {
-        const sequence = KEY_SEQUENCES[cmd.key];
+        // Own keys only: `toString` is on every object, and is not a key on a keyboard.
+        const sequence = Object.hasOwn(KEY_SEQUENCES, cmd.key) ? KEY_SEQUENCES[cmd.key] : undefined;
         return sequence === undefined ? { unsupported: true } : keys(sequence);
       }
       // The composer sends a line: on a phone it is the only keyboard with a return key. A terminal
