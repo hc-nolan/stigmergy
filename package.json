@@ -22,12 +22,12 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@stigmergy-dev/harness-claude": "workspace:*",
     "@stigmergy-dev/harness-pi": "workspace:*",
     "@stigmergy-dev/hub": "workspace:*",
     "@stigmergy-dev/testing": "workspace:*",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }
