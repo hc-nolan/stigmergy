@@ -1,4 +1,4 @@
-import { MAX_FRAME_BYTES } from "@stigmergy-dev/protocol";
+import { MAX_FRAME_BYTES, PROTOCOL_VERSION } from "@stigmergy-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   encodeMessage,
@@ -60,7 +60,7 @@ describe("the fake hostd's handshake", () => {
   it("keeps what hostd sent before the hub started reading", async () => {
     fresh();
     const connection = host.connect();
-    connection.send({ type: "hello", versions: [1] });
+    connection.send({ type: "hello", versions: [PROTOCOL_VERSION] });
     connection.send({ type: "request", id: 1, op: "relay.list", params: {} });
     // Nobody reads for a while: the replies must wait, not be dropped.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -70,7 +70,7 @@ describe("the fake hostd's handshake", () => {
       if (seen.length === 2) break;
     }
     expect(seen).toEqual([
-      { type: "welcome", protocolVersion: 1, hostdHash: FAKE_HOSTD_HASH },
+      { type: "welcome", protocolVersion: PROTOCOL_VERSION, hostdHash: FAKE_HOSTD_HASH },
       { type: "result", id: 1, result: [] },
     ]);
   });

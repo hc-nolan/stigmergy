@@ -42,7 +42,7 @@ export class FakeRelay {
   readonly #boundaries = new Set<number>([0]);
   readonly #listeners = new Set<() => void>();
   /** Parts of an input frame received so far, waiting for the part without `more`. */
-  #input: { encoding: "base64" | undefined; parts: Buffer[] } | undefined;
+  #input: { encoding: "base64" | undefined; unlogged: boolean; parts: Buffer[] } | undefined;
   #exit: Exit | undefined;
   readonly #exited: Promise<Exit>;
   #onExit!: (exit: Exit) => void;
@@ -123,8 +123,11 @@ export class FakeRelay {
     return this.#exited;
   }
 
-  /** One frame, or one part of a frame, for the agent. Logged before it is written. */
-  input(frame: string, encoding: "base64" | undefined, more: boolean): number {
+  /**
+   * One frame, or one part of a frame, for the agent. Logged before it is written; an `unlogged`
+   * part is logged as its time and byte length only.
+   */
+  input(frame: string, encoding: "base64" | undefined, more: boolean, unlogged = false): number {
     if (this.#exit || !this.#child?.stdin?.writable) {
       throw new HostdFailure("not-found", `the agent of ${this.sessionId} has ended`);
     }
@@ -138,15 +141,30 @@ export class FakeRelay {
     if (this.#input && this.#input.encoding !== encoding) {
       throw badParams("the parts of one frame share an encoding");
     }
-    const offset = this.#append({
-      ts: Date.now(),
-      dir: "in",
-      data: frame,
-      ...(encoding ? { encoding } : {}),
-      ...(more ? { more: true } : {}),
-    });
-    this.#input ??= { encoding, parts: [] };
-    this.#input.parts.push(partBytes(frame, encoding));
+    if (this.#input && this.#input.unlogged !== unlogged) {
+      throw badParams("the parts of one frame agree on unlogged");
+    }
+    const bytes = partBytes(frame, encoding);
+    const offset = this.#append(
+      unlogged
+        ? {
+            ts: Date.now(),
+            dir: "in",
+            data: "",
+            unlogged: true,
+            bytes: bytes.length,
+            ...(more ? { more: true } : {}),
+          }
+        : {
+            ts: Date.now(),
+            dir: "in",
+            data: frame,
+            ...(encoding ? { encoding } : {}),
+            ...(more ? { more: true } : {}),
+          },
+    );
+    this.#input ??= { encoding, unlogged, parts: [] };
+    this.#input.parts.push(bytes);
     if (!more) {
       const joined = Buffer.concat(this.#input.parts);
       this.#input = undefined;

@@ -102,7 +102,7 @@ describe("the idle sweep's predicate", () => {
   const base = (): Parameters<typeof idleForClose>[0] => {
     const { db, session } = fresh();
     db.close();
-    return { session, followers: 0, pendingCards: 0, queued: 0, busy: false };
+    return { session, followers: 0, pendingCards: 0, queued: 0, busy: false, terminal: false };
   };
   const tenMinutes = 10 * 60_000;
   const window = 15 * 60_000;
@@ -127,6 +127,8 @@ describe("the idle sweep's predicate", () => {
     expect(idleForClose({ ...quiet, busy: true }, justPast, window)).toBe(false);
     expect(idleForClose({ ...quiet, pendingCards: 1 }, justPast, window)).toBe(false);
     expect(idleForClose({ ...quiet, queued: 1 }, justPast, window)).toBe(false);
+    // A terminal's shell, its directory and whatever runs in it would be gone.
+    expect(idleForClose({ ...quiet, terminal: true }, justPast, window)).toBe(false);
 
     // An answer nobody has opened is what the desk is for, however long it takes.
     const { db, session } = fresh();

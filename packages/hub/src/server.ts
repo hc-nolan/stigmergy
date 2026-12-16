@@ -130,6 +130,16 @@ interface SessionOptions {
 const MODE_REQUEST_MS = 30_000;
 
 /**
+ * The first hostd protocol whose `relay.input` takes `unlogged` and passes a frame's parts to the
+ * relay as parts.
+ */
+const UNLOGGED_INPUT_VERSION = 2;
+
+/** The largest grid a spawn may ask for, in character cells. */
+const MAX_GRID_COLS = 500;
+const MAX_GRID_ROWS = 300;
+
+/**
  * What the server needs of a hostd connection: the raw log it reads, a command written to a
  * session's agent, a relay it can start, and the inventory it asks a host about. `HostdClient`
  * satisfies this, as it satisfies the driver's `RelayReader` — dialling or spawning a hostd is the
@@ -145,8 +155,16 @@ export type HostConnection = RelayReader &
 export interface RelayWriter {
   request(
     op: "relay.input",
-    params: { sessionId: SessionId; frame: string; encoding?: "base64"; more?: true },
+    params: {
+      sessionId: SessionId;
+      frame: string;
+      encoding?: "base64";
+      more?: true;
+      unlogged?: true;
+    },
   ): { result: Promise<{ offset: number }> };
+  /** The hostd protocol version the connection settled on. */
+  readonly protocolVersion?: number | undefined;
 }
 
 /** The one operation the idle sweep needs: stopping an agent nobody is using (ADR 0029). */
@@ -343,7 +361,7 @@ class Hub implements HubServer {
       // bundle that was never built means a session that cannot start (ADR 0032). The reason is said
       // out loud too: a picker that silently omits a harness is the one place a default could be
       // wrong and nobody could read why.
-      const missing = this.#companions.cannotShip(harness);
+      const missing = this.#companions.cannotShip(harness) ?? this.#hostTooOld(harness);
       if (missing !== undefined) {
         process.stderr.write(`hub: ${harness.name} cannot be offered here: ${missing}\n`);
       }
@@ -728,9 +746,26 @@ class Hub implements HubServer {
   }
 
   /**
+   * Why this host cannot run a session of this harness safely, or `undefined` when it can. A hostd
+   * before protocol 2 has no `unlogged` input, so it would write every keystroke of a terminal to
+   * its raw log.
+   */
+  #hostTooOld(harness: Harness): string | undefined {
+    if (!harness.capabilities.includes("terminal")) return undefined;
+    if (this.#hostAtLeast(UNLOGGED_INPUT_VERSION)) return undefined;
+    return `this host's hostd speaks protocol ${this.#host.protocolVersion ?? "unknown"}, and a terminal needs ${UNLOGGED_INPUT_VERSION} so its keystrokes are not logged`;
+  }
+
+  #hostAtLeast(version: number): boolean {
+    const spoken = this.#host.protocolVersion;
+    return spoken !== undefined && spoken >= version;
+  }
+
+  /**
    * Start a session on request (ADR 0026). The row is written first, so a relay that starts has a
    * row to report into, and a spawn that fails mid-way is left `error` rather than vanished.
    */
+
   async #spawn(connection: Connection, id: number, fields: Record<string, unknown>): Promise<void> {
     const harness =
       typeof fields.harness === "string" ? this.#registry.get(fields.harness) : undefined;
@@ -755,6 +790,16 @@ class Hub implements HubServer {
       this.#send(connection, errorFrame(id, "bad-request", badField));
       return;
     }
+    if (
+      !harness.capabilities.includes("terminal") &&
+      (fields.command !== undefined || fields.cols !== undefined || fields.rows !== undefined)
+    ) {
+      this.#send(
+        connection,
+        errorFrame(id, "unsupported", `${harness.name} is not a terminal: it runs no command`),
+      );
+      return;
+    }
     const inventory = this.#inventory;
     if (inventory === undefined) {
       this.#send(connection, errorFrame(id, "failed", "the hub has not read the host's inventory"));
@@ -775,6 +820,11 @@ class Hub implements HubServer {
       this.#send(connection, errorFrame(id, "unsupported", missing));
       return;
     }
+    const tooOld = this.#hostTooOld(harness);
+    if (tooOld !== undefined) {
+      this.#send(connection, errorFrame(id, "unsupported", tooOld));
+      return;
+    }
 
     const session = createSession(this.#db, {
       host: this.#hostName,
@@ -789,6 +839,9 @@ class Hub implements HubServer {
       ...(fields.mode === undefined ? {} : { mode: fields.mode as string }),
       ...(fields.resume === undefined ? {} : { resume: fields.resume as string }),
       ...(fields.fork === undefined ? {} : { fork: fields.fork as boolean }),
+      ...(fields.command === undefined ? {} : { command: fields.command as string }),
+      ...(fields.cols === undefined ? {} : { cols: fields.cols as number }),
+      ...(fields.rows === undefined ? {} : { rows: fields.rows as number }),
     };
 
     let spec: RelaySpec;
@@ -1150,13 +1203,26 @@ class Hub implements HubServer {
   async #write(sessionId: SessionId, frames: readonly CommandFrame[]): Promise<void> {
     const previous = this.#writes.get(sessionId) ?? Promise.resolve();
     const mine = previous.then(async () => {
-      for (const frame of frames) {
-        for (const part of inputParts(JSON.stringify(frame.frame))) {
+      const current = this.#hostAtLeast(UNLOGGED_INPUT_VERSION);
+      const prepared = frames.map((frame) => ({
+        frame,
+        parts: inputParts(JSON.stringify(frame.frame)),
+      }));
+      // A hostd before protocol 2 logs an `unlogged` frame in full, and passes each part of a long
+      // frame to the agent as a line of its own. Refused before anything is written.
+      if (!current && prepared.some(({ frame, parts }) => frame.unlogged || parts.length > 1)) {
+        throw new Error(
+          `this host's hostd speaks protocol ${this.#host.protocolVersion ?? "unknown"}, which cannot take this input safely; restart it on the current version`,
+        );
+      }
+      for (const { frame, parts } of prepared) {
+        for (const part of parts) {
           await this.#host.request("relay.input", {
             sessionId,
             frame: part.data,
             ...(part.encoding === undefined ? {} : { encoding: part.encoding }),
             ...(part.more === true ? { more: true as const } : {}),
+            ...(frame.unlogged === true ? { unlogged: true as const } : {}),
           }).result;
         }
       }
@@ -1455,6 +1521,7 @@ class Hub implements HubServer {
         pendingCards: pruneCards(this.#cards(session.id), now).size,
         queued: listQueue(this.#db, session.id).length,
         busy: session.status === "running",
+        terminal: this.#registry.get(session.harness)?.capabilities.includes("terminal") === true,
       };
       if (!idleForClose(candidate, now, windowMs)) continue;
       // The driver first: stopping the relay under a reader would end its loop on a connection
@@ -1490,9 +1557,8 @@ class Hub implements HubServer {
 /**
  * What a command needs from a session's harness before the harness sees it. `undefined` is a
  * command no capability gates: prompt, steer and follow-up are ungated because a session with no
- * way to take one is not a chat, and a terminal's `input`, `key` and `resize` gate on nothing —
- * a harness that cannot take them refuses them itself, which is honest, where guessing from its
- * name would be the client branching on a harness. `visibility` is the same: it is about the
+ * way to take one is not a chat. `input`, `key` and `resize` are keystrokes and a grid, which only
+ * a terminal has. `visibility` is about the
  * connection, no harness has a channel for it yet, and a refusal is better than an `ok` claiming
  * the hub did something with it.
  *
@@ -1513,9 +1579,9 @@ const REQUIRED_CAPABILITY: Record<ClientCommand["type"], Capability | undefined>
   mode: "permissionModes",
   model: "models",
   thinking: "thinkingLevels",
-  input: undefined,
-  key: undefined,
-  resize: undefined,
+  input: "terminal",
+  key: "terminal",
+  resize: "terminal",
   visibility: undefined,
 };
 
@@ -1543,6 +1609,24 @@ function spawnFieldError(fields: Record<string, unknown>): string | undefined {
   }
   if (fields.fork !== undefined && typeof fields.fork !== "boolean") {
     return "a spawn's fork is a boolean";
+  }
+  if (
+    fields.command !== undefined &&
+    (typeof fields.command !== "string" || fields.command.trim() === "")
+  ) {
+    return "a spawn's command is a non-empty string";
+  }
+  for (const [key, max] of [
+    ["cols", MAX_GRID_COLS],
+    ["rows", MAX_GRID_ROWS],
+  ] as const) {
+    const value = fields[key];
+    if (
+      value !== undefined &&
+      !(Number.isInteger(value) && (value as number) > 0 && (value as number) <= max)
+    ) {
+      return `a spawn's ${key} is a whole number from 1 to ${max}`;
+    }
   }
   return undefined;
 }

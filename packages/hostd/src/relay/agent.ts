@@ -37,7 +37,7 @@ export class AgentRelay {
   readonly #exited: Promise<AgentExit>;
   #onExit!: (exit: AgentExit) => void;
   /** Parts of an input frame so far, waiting for the one without `more`. */
-  #input: { encoding: "base64" | undefined; parts: Buffer[] } | undefined;
+  #input: { encoding: "base64" | undefined; unlogged: boolean; parts: Buffer[] } | undefined;
   /** When the agent last wrote, or was last written to: what the idle reap measures. */
   #lastOutputAt = Date.now();
 
@@ -128,8 +128,12 @@ export class AgentRelay {
     };
   }
 
-  /** One frame, or one part of a frame, for the agent. Logged before it is written. */
-  input(frame: string, encoding: "base64" | undefined, more: boolean): number {
+  /**
+   * One frame, or one part of a frame, for the agent. Logged before it is written; an `unlogged`
+   * part is logged as its time and byte length only, and its bytes are kept nowhere but on the way
+   * to the agent.
+   */
+  input(frame: string, encoding: "base64" | undefined, more: boolean, unlogged = false): number {
     if (this.ended || !this.#child?.stdin?.writable) {
       throw new HostdFailure("not-found", `the agent of ${this.sessionId} has ended`);
     }
@@ -143,21 +147,35 @@ export class AgentRelay {
     if (this.#input && this.#input.encoding !== encoding) {
       throw badParams("the parts of one frame share an encoding");
     }
-    const offset = this.log.append({
-      ts: Date.now(),
-      dir: "in",
-      data: frame,
-      ...(encoding ? { encoding } : {}),
-      ...(more ? { more: true } : {}),
-    });
-    this.#input ??= { encoding, parts: [] };
-    this.#input.parts.push(partBytes(frame, encoding));
+    if (this.#input && this.#input.unlogged !== unlogged) {
+      throw badParams("the parts of one frame agree on unlogged");
+    }
+    const bytes = partBytes(frame, encoding);
+    const offset = this.log.append(
+      unlogged
+        ? {
+            ts: Date.now(),
+            dir: "in",
+            data: "",
+            unlogged: true,
+            bytes: bytes.length,
+            ...(more ? { more: true } : {}),
+          }
+        : {
+            ts: Date.now(),
+            dir: "in",
+            data: frame,
+            ...(encoding ? { encoding } : {}),
+            ...(more ? { more: true } : {}),
+          },
+    );
+    this.#input ??= { encoding, unlogged, parts: [] };
+    this.#input.parts.push(bytes);
     this.#lastOutputAt = Date.now();
     if (!more) {
       const joined = Buffer.concat(this.#input.parts);
       this.#input = undefined;
-      // The agent reads lines, so a frame is one: it is the harness's JSON, and a terminal's
-      // input is the same call with the bytes a user typed.
+      // The agent reads lines, so a frame is one line of the harness's JSON.
       this.#child.stdin.write(Buffer.concat([joined, Buffer.from("\n")]));
     }
     return offset;

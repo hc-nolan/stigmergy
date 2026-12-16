@@ -152,7 +152,10 @@ export class FakeHost {
           '"base64"',
         );
         const more = optional(params, "more", (v): v is true => v === true, "true");
-        return { offset: this.#relay(params).input(frame, encoding, more === true) };
+        const unlogged = optional(params, "unlogged", (v): v is true => v === true, "true");
+        return {
+          offset: this.#relay(params).input(frame, encoding, more === true, unlogged === true),
+        };
       }
       case "relay.read": {
         const params = record(raw);

@@ -119,6 +119,26 @@ describe("the fake relay's raw log", () => {
     }
   });
 
+  it("logs an unlogged frame as its length, and still hands the agent its bytes", async () => {
+    const client = await start();
+    const sessionId = await spawnPi(client, {
+      rules: [
+        {
+          match: { type: "echo" },
+          steps: [{ emit: { type: "echoed", text: "$input.text" } }],
+        },
+      ],
+    });
+    const frame = JSON.stringify({ type: "echo", text: "hunter2" });
+    await client.call("relay.input", { sessionId, frame, unlogged: true });
+
+    const chunks = await readUntil(client, sessionId, hasOut("echoed"));
+    expect(frames(chunks, "in")).toEqual([
+      { ts: expect.any(Number), dir: "in", data: "", unlogged: true, bytes: frame.length },
+    ]);
+    expect(JSON.parse(joined(chunks, "out")[0]?.toString() ?? "").text).toBe("hunter2");
+  });
+
   it("serves the same records every time it is read from the start", async () => {
     const client = await start();
     const sessionId = await spawnPi(client);

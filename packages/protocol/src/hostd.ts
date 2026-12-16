@@ -65,6 +65,14 @@ export type RawRecord =
        * frame share an encoding.
        */
       more?: true;
+      /**
+       * The frame was sent `unlogged`: it reached the agent, and this record keeps only that it
+       * happened and its length. `data` is empty. A terminal's keystrokes come this way, because
+       * nothing is translated from them and they can hold a password.
+       */
+      unlogged?: true;
+      /** With `unlogged`: how many bytes the frame (or this part of it) had. */
+      bytes?: number;
     }
   | { ts: number; exit: { code: number | null; signal: string | null } };
 
@@ -170,10 +178,17 @@ export interface HostdOps {
    * is sent as parts, every part but the last marked `more`, all with the same encoding. Each
    * part is logged as an `in` record as it arrives; after the last one the relay writes the
    * joined frame to the agent (base64 parts are each decoded, then the bytes joined).
-   * `offset` is where the part's record starts in the raw log.
+   * `offset` is where the part's record starts in the raw log. With `unlogged`, the record keeps
+   * the time and the byte length and not the bytes; the parts of one frame agree on it.
    */
   "relay.input": {
-    params: { sessionId: SessionId; frame: string; encoding?: "base64"; more?: true };
+    params: {
+      sessionId: SessionId;
+      frame: string;
+      encoding?: "base64";
+      more?: true;
+      unlogged?: true;
+    };
     result: { offset: number };
   };
   /**

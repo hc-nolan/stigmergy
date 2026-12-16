@@ -81,11 +81,17 @@ export class RelayClient {
   }
 
   /** Log one frame, or one part of it, before it reaches the agent. Returns the record's offset. */
-  async input(frame: string, encoding?: "base64", more?: boolean): Promise<number> {
+  async input(
+    frame: string,
+    encoding?: "base64",
+    more?: boolean,
+    unlogged?: boolean,
+  ): Promise<number> {
     const { offset } = await this.#request("input", {
       frame,
       ...(encoding ? { encoding } : {}),
       ...(more ? { more: true } : {}),
+      ...(unlogged ? { unlogged: true } : {}),
     });
     return offset;
   }

@@ -24,6 +24,8 @@ describe("the capability account", () => {
       "resume",
       "subagents",
       "usageLimits",
+      // The terminal view is not built yet, so a terminal session reports it rather than draws it.
+      "terminal",
     ]);
   });
 

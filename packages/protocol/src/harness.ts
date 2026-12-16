@@ -27,6 +27,9 @@ export interface SpawnRequest {
   fork?: boolean;
   /** The command a terminal session runs. Only a `pty` harness reads it. */
   command?: string;
+  /** The grid a terminal starts at, from the view that will draw it, so it is drawn only once. */
+  cols?: number;
+  rows?: number;
 }
 
 /**
@@ -103,6 +106,11 @@ export interface HarnessTranslator<S> {
 export interface CommandFrame {
   /** A plain JSON value: the harness's own rpc frame, serialized by the caller. */
   frame: unknown;
+  /**
+   * The relay passes the frame on but logs only its time and length. For input nothing is
+   * translated from, which can hold a secret: a terminal's keystrokes.
+   */
+  unlogged?: true;
 }
 
 /** The harness has nothing to carry this command: reported, not answerable. */

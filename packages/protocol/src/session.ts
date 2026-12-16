@@ -85,4 +85,7 @@ export interface CreateSessionRequest {
   mode?: string;
   /** The model to start on, named the way the harness's model list names it. Absent: its default. */
   model?: string;
+  /** A terminal's grid at start, from the view that will draw it. */
+  cols?: number;
+  rows?: number;
 }

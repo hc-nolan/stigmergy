@@ -6,8 +6,10 @@
  * Bump it for any change a peer one version back could misread. The hub supports this version
  * and the one before it (N and N-1), so a running session never has to restart because the hub
  * was upgraded.
+ *
+ * 2: `relay.input` takes `unlogged`. A version 1 relay would log the bytes of such a frame.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** The versions a peer at `current` speaks, newest first: N, and N-1 when there is one. */
 export function supportedProtocolVersions(current: number = PROTOCOL_VERSION): number[] {

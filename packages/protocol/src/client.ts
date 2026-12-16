@@ -126,6 +126,11 @@ export type ClientMessage =
       mode?: string;
       resume?: string;
       fork?: boolean;
+      /** The command a terminal session runs. Absent: the host user's login shell. */
+      command?: string;
+      /** A terminal's grid at start, from the view that will draw it. */
+      cols?: number;
+      rows?: number;
     };
 
 export type ClientErrorCode =
