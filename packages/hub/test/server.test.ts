@@ -92,6 +92,8 @@ interface OpenOptions {
    * the window before it has caught up. Commands still reach the agent.
    */
   holdReads?: Promise<void>;
+  /** The protocol versions the fake hostd speaks. Absent: the current one. */
+  hostVersions?: number[];
 }
 
 /**
@@ -101,8 +103,10 @@ interface OpenOptions {
  */
 function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
   return new Proxy(client, {
-    get(target, key, receiver) {
-      const value = Reflect.get(target, key, receiver);
+    get(target, key) {
+      // Read on the client itself: a getter that touches a private field throws with the proxy
+      // as `this`.
+      const value = Reflect.get(target, key);
       if (key !== "request" || typeof value !== "function") {
         return typeof value === "function" ? value.bind(target) : value;
       }
@@ -142,10 +146,26 @@ function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
   });
 }
 
+/**
+ * pi with a terminal's capability and a keystroke frame, standing in for a terminal harness: what
+ * is under test is the hub's handling of `terminal`, not what the agent does with the keys.
+ */
+const terminalPi: Harness = {
+  ...piHarness,
+  capabilities: [...PI_CAPABILITIES, "terminal"],
+  command: (command, session) =>
+    command.type === "input"
+      ? [{ frame: { type: "keys", text: command.text }, unlogged: true }]
+      : piHarness.command(command, session),
+};
+
 /** A hub with one session on the fake host, listening on a free loopback port. */
 async function open(options: OpenOptions = {}): Promise<Fixture> {
   const iso = useIsolation();
-  const host = FakeHost.forIsolation(iso, { stopGraceMs: 200 });
+  const host = FakeHost.forIsolation(iso, {
+    stopGraceMs: 200,
+    ...(options.hostVersions === undefined ? {} : { versions: options.hostVersions }),
+  });
   const client = await HostdClient.open(host.connect());
   const db = openDatabase(join(iso.dir, "hub.db"));
   const log = new EventLog(db);
@@ -525,7 +545,11 @@ describe("taking a command", () => {
   }, 30_000);
 
   it("refuses a terminal's input for a harness that has no terminal", async () => {
-    const opened = await open();
+    // A harness that would write the keys, but does not claim a terminal: the hub's gate is the
+    // only thing between them and the agent.
+    const opened = await open({
+      registry: new HarnessRegistry([{ ...terminalPi, capabilities: PI_CAPABILITIES }]),
+    });
     const wire = await connect(opened.hub);
 
     wire.send({
@@ -536,10 +560,50 @@ describe("taking a command", () => {
     });
     await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
 
-    // No capability gates a terminal's input, so the harness answers for itself — reported, not
-    // answerable — and nothing is written to an agent that has no terminal.
+    // Keystrokes need the `terminal` capability, so the hub refuses them before the harness sees
+    // them, and nothing is written to an agent that has no terminal.
     expect(wire.of("error")[0]).toMatchObject({ error: { code: "unsupported" } });
     expect(inputFrames(opened)).toEqual([]);
+  }, 30_000);
+
+  it("writes a terminal's keystrokes unlogged: the raw log keeps their length, not their bytes", async () => {
+    const opened = await open({ registry: new HarnessRegistry([terminalPi]) });
+    const wire = await connect(opened.hub);
+
+    wire.send({
+      type: "command",
+      id: 1,
+      sessionId: opened.session.id,
+      command: { type: "input", text: "hunter2\r" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 1));
+
+    const sent = JSON.stringify({ type: "keys", text: "hunter2\r" });
+    await untilTrue(() => inputFrames(opened).length > 0);
+    expect(inputFrames(opened)).toEqual([
+      { ts: expect.any(Number), dir: "in", data: "", unlogged: true, bytes: sent.length },
+    ]);
+    expect(readFileSync(opened.host.logPath(opened.session.id), "utf8")).not.toContain("hunter2");
+  }, 30_000);
+
+  it("neither offers nor spawns a terminal on a hostd that would log its keystrokes", async () => {
+    const opened = await open({
+      registry: new HarnessRegistry([terminalPi]),
+      hostVersions: [1],
+      spawn: false,
+    });
+    expect(opened.client.protocolVersion).toBe(1);
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "pi", installed: false }),
+    );
+
+    wire.send({ type: "spawn", id: 1, harness: "pi", cwd: opened.iso.home });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
+    expect(wire.of("error")[0]).toMatchObject({
+      error: { code: "unsupported", message: expect.stringContaining("protocol 1") },
+    });
   }, 30_000);
 
   it("answers a reused id as a bad request, and drops a message it cannot read", async () => {
@@ -975,6 +1039,92 @@ describe("answering a card", () => {
       .prepare("update session set status = 'idle', last_activity = ? where id = ?")
       .run(Date.now() - (minutes + 1) * 60_000, opened.session.id);
     expect(await opened.hub.sweepIdle(Date.now())).toEqual([opened.session.id]);
+  }, 20_000);
+
+  it("refuses a keystroke or a long prompt on a hostd that would mishandle it", async () => {
+    // A protocol 1 hostd logs an unlogged frame in full, and hands the agent each part of a long
+    // frame as a line of its own.
+    const opened = await open({ registry: new HarnessRegistry([terminalPi]), hostVersions: [1] });
+    const wire = await connect(opened.hub);
+
+    wire.send({
+      type: "command",
+      id: 1,
+      sessionId: opened.session.id,
+      command: { type: "input", text: "hunter2\r" },
+    });
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: {
+        type: "prompt",
+        text: "look",
+        images: [{ mimeType: "image/png", data: "iVBORw0KGgo=".repeat(30_000) }],
+      },
+    });
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "short" },
+    });
+    await wire.until((frames) =>
+      [1, 2, 3].every((id) =>
+        frames.some((frame) => (frame.type === "error" || frame.type === "ok") && frame.id === id),
+      ),
+    );
+
+    expect(wire.of("error").map((frame) => frame.id)).toEqual([1, 2]);
+    // The short prompt fits one record, which a protocol 1 hostd handles, so it still goes down.
+    await untilTrue(() => inputFrames(opened).length > 0);
+    expect(inputFrames(opened).map((record) => "dir" in record && record.data)).toEqual([
+      expect.stringContaining('"short"'),
+    ]);
+  }, 30_000);
+
+  it("refuses a terminal's command and grid for a harness that is not a terminal", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await connect(opened.hub);
+    wire.send({
+      type: "spawn",
+      id: 1,
+      harness: "pi",
+      cwd: opened.iso.home,
+      command: "htop",
+    });
+    wire.send({ type: "spawn", id: 2, harness: "pi", cwd: opened.iso.home, cols: 0 });
+    await wire.until((frames) =>
+      [1, 2].every((id) => frames.some((frame) => frame.type === "error" && frame.id === id)),
+    );
+    expect(wire.of("error").find((frame) => frame.id === 1)?.error.code).toBe("unsupported");
+    expect(wire.of("error").find((frame) => frame.id === 2)?.error.code).toBe("bad-request");
+  }, 30_000);
+
+  it("never idle-closes a terminal, and still closes a chat that cannot resume", async () => {
+    const minutes = 15;
+    // A chat harness with no `resume` starts fresh when it is reopened, so closing it loses nothing
+    // the transcript does not have.
+    const chat: Harness = {
+      ...piHarness,
+      name: "chat",
+      capabilities: PI_CAPABILITIES.filter((capability) => capability !== "resume"),
+    };
+    const opened = await open({
+      registry: new HarnessRegistry([terminalPi, chat]),
+      spawn: false,
+      idleCloseMinutes: minutes,
+    });
+    const other = createSession(opened.db, {
+      host: "box",
+      harness: "chat",
+      cwd: opened.iso.home,
+      status: "exited",
+    });
+    opened.db
+      .prepare("update session set status = 'idle', last_activity = ?")
+      .run(Date.now() - (minutes + 1) * 60_000);
+    expect(await opened.hub.sweepIdle(Date.now())).toEqual([other.id]);
   }, 20_000);
 
   it("forwards an answer while the driver is still reading the raw log", async () => {

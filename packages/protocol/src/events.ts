@@ -127,7 +127,14 @@ export type SessionEvent =
        * highest `seq` per id, so a live stream, a page and a replay all converge on one line.
        */
       id?: string;
-    };
+    }
+  /**
+   * One chunk of a terminal's output, in order, as text. A reader draws a terminal by feeding it
+   * every chunk from the first one, because each byte depends on the screen the earlier ones left.
+   */
+  | { type: "terminal"; data: string }
+  /** The grid, in character cells, that the terminal output after this event is drawn for. */
+  | { type: "terminal-size"; cols: number; rows: number };
 
 export type SessionEventType = SessionEvent["type"];
 
@@ -151,6 +158,8 @@ export const SESSION_EVENT_TYPES = [
   "context",
   "limits",
   "notice",
+  "terminal",
+  "terminal-size",
 ] as const satisfies readonly SessionEventType[];
 
 export function isSessionEventType(value: unknown): value is SessionEventType {

@@ -23,15 +23,22 @@ export interface IdleCandidate {
   queued: number;
   /** The turn in flight, as the row's status reports it. */
   busy: boolean;
+  /**
+   * The session is a terminal. Closing one loses its live state — the shell's directory, a running
+   * process, a login — which no reopening brings back.
+   */
+  terminal: boolean;
 }
 
 /**
  * Whether this session may be stopped. Every clause is something to lose: a turn in flight, a card
  * the agent is blocked on, words waiting to go, an answer nobody has opened, a client watching (a
- * session that vanishes under a reader reads as a crash), or a window of `0`, which is "never".
+ * session that vanishes under a reader reads as a crash), a terminal, or a window of `0`, which is
+ * "never".
  */
 export function idleForClose(candidate: IdleCandidate, now: number, windowMs: number): boolean {
   if (windowMs <= 0) return false;
+  if (candidate.terminal) return false;
   if (candidate.followers > 0) return false;
   if (candidate.busy) return false;
   if (candidate.pendingCards > 0) return false;

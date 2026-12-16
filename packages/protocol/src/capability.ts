@@ -18,6 +18,11 @@ export const CAPABILITIES = [
   "images",
   "subagents",
   "usageLimits",
+  /**
+   * The session is a terminal: the client draws its `terminal` events in a terminal view instead
+   * of a chat, and sends `input`, `key` and `resize`.
+   */
+  "terminal",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

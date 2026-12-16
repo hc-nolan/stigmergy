@@ -7,7 +7,9 @@ import {
   contentHash,
   type ExecExit,
   type ExecOutput,
+  MAX_RECORD_BYTES,
   mintSessionId,
+  PROTOCOL_VERSION,
   type RawChunk,
 } from "@stigmergy-dev/protocol";
 import { type Isolation, useIsolation } from "@stigmergy-dev/testing";
@@ -133,7 +135,7 @@ describe("hostd", () => {
     expect(hostd.descriptor).toMatchObject({
       pid: hostd.child.pid,
       hostdHash: HOSTD_HASH,
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       token: expect.stringMatching(/^[0-9a-f]{16,}$/),
     });
     expect(hostd.descriptor.url).toMatch(/^tcp:\/\/127\.0\.0\.1:\d+$/);
@@ -154,7 +156,7 @@ describe("hostd", () => {
       os: process.platform,
       arch: process.arch,
       hostdHash: HOSTD_HASH,
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       harnesses: { pi: "0.0.0-fake", missing: null },
       tools: { sh: "9.9.9", node: process.version },
       roots: [isolation.home],
@@ -489,3 +491,82 @@ function text(items: ExecOutput[], stream: "stdout" | "stderr"): string {
       .map((item) => Buffer.from(item.data, item.encoding === "base64" ? "base64" : "utf8")),
   ).toString();
 }
+
+describe("relay.input through hostd", () => {
+  /** A relay over `cat`, which writes back every line it is given: not an agent, only a mirror. */
+  async function mirror(): Promise<{
+    hostd: Running;
+    sessionId: ReturnType<typeof mintSessionId>;
+  }> {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    await hostd.client.call("relay.spawn", { sessionId, argv: ["cat"], cwd: isolation.dir });
+    return { hostd, sessionId };
+  }
+
+  const records = (items: RawChunk[], dir: "in" | "out") =>
+    items.flatMap((chunk) =>
+      "dir" in chunk.record && chunk.record.dir === dir ? [chunk.record] : [],
+    );
+
+  it("hands the agent a frame sent in parts as one line", async () => {
+    const { hostd, sessionId } = await mirror();
+    const frame = JSON.stringify({ text: "a".repeat(MAX_RECORD_BYTES + 10) });
+    const bytes = Buffer.from(frame);
+    const cut = (MAX_RECORD_BYTES / 4) * 3;
+    await hostd.client.call("relay.input", {
+      sessionId,
+      frame: bytes.subarray(0, cut).toString("base64"),
+      encoding: "base64",
+      more: true,
+    });
+    await hostd.client.call("relay.input", {
+      sessionId,
+      frame: bytes.subarray(cut).toString("base64"),
+      encoding: "base64",
+    });
+
+    const { items } = await readUntil(hostd.client, sessionId, 0, (read) =>
+      records(read, "out").some((record) => !record.more),
+    );
+    expect(records(items, "in").map((record) => Boolean(record.more))).toEqual([true, false]);
+    const echoed = records(items, "out")
+      .map((record) => Buffer.from(record.data, record.encoding === "base64" ? "base64" : "utf8"))
+      .reduce((all, part) => Buffer.concat([all, part]), Buffer.alloc(0));
+    expect(echoed.toString("utf8")).toBe(frame);
+  });
+
+  it("logs an unlogged frame as its length, and still hands the agent its bytes", async () => {
+    const { hostd, sessionId } = await mirror();
+    await hostd.client.call("relay.input", { sessionId, frame: "hunter2", unlogged: true });
+
+    const { items } = await readUntil(
+      hostd.client,
+      sessionId,
+      0,
+      (read) => records(read, "out").length > 0,
+    );
+    expect(records(items, "in")).toEqual([
+      { ts: expect.any(Number), dir: "in", data: "", unlogged: true, bytes: 7 },
+    ]);
+    expect(records(items, "out")[0]?.data).toBe("hunter2");
+  });
+
+  it("takes a flag sent as false, as the relay does", async () => {
+    const { hostd, sessionId } = await mirror();
+    // The protocol's types only ever send `true`; a peer written in another language may not.
+    const params = { sessionId, frame: "hi", more: false, unlogged: false };
+    await hostd.client.call(
+      "relay.input",
+      params as unknown as { sessionId: typeof sessionId; frame: string },
+    );
+    const { items } = await readUntil(
+      hostd.client,
+      sessionId,
+      0,
+      (read) => records(read, "out").length > 0,
+    );
+    expect(records(items, "in")).toEqual([{ ts: expect.any(Number), dir: "in", data: "hi" }]);
+  });
+});

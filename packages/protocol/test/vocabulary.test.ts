@@ -20,7 +20,7 @@ import {
 describe("capabilities", () => {
   it("are the design's list, with no duplicates", () => {
     expect(new Set(CAPABILITIES).size).toBe(CAPABILITIES.length);
-    expect(CAPABILITIES).toHaveLength(14);
+    expect(CAPABILITIES).toHaveLength(15);
     expect(isCapability("steer")).toBe(true);
     expect(isCapability("pi")).toBe(false);
   });

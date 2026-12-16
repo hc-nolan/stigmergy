@@ -102,10 +102,24 @@ export class Hostd {
         return this.#list();
       case "relay.stop":
         return this.#withRelay(params, (relay) => relay.stop().then((stopped) => ({ stopped })));
-      case "relay.input":
-        return this.#withRelay(params, (relay) =>
-          relay.input(string(params, "frame")).then((offset) => ({ offset })),
+      case "relay.input": {
+        // Every field goes on to the relay: a dropped `more` would hand the agent each part of a
+        // long prompt as a line of its own.
+        const encoding = optional(
+          params,
+          "encoding",
+          (v): v is "base64" => v === "base64",
+          '"base64"',
         );
+        const isFlag = (v: unknown): v is boolean => typeof v === "boolean";
+        const more = optional(params, "more", isFlag, "a boolean") === true;
+        const unlogged = optional(params, "unlogged", isFlag, "a boolean") === true;
+        return this.#withRelay(params, (relay) =>
+          relay
+            .input(string(params, "frame"), encoding, more, unlogged)
+            .then((offset) => ({ offset })),
+        );
+      }
       case "relay.read":
         return this.#read(params, ctx);
       case "fs.read":

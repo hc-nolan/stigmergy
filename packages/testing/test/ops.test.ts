@@ -1,7 +1,12 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runExec } from "@stigmergy-dev/hostd";
-import { contentHash, type ExecOutput, MAX_CHUNK_BYTES } from "@stigmergy-dev/protocol";
+import {
+  contentHash,
+  type ExecOutput,
+  MAX_CHUNK_BYTES,
+  PROTOCOL_VERSION,
+} from "@stigmergy-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FAKE_PI_VERSION,
@@ -165,7 +170,7 @@ describe("inventory", () => {
     expect(inventory).toMatchObject({
       os: process.platform,
       arch: process.arch,
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       harnesses: { pi: FAKE_PI_VERSION, missing: null },
       tools: { sh: "1.2.3", node: process.version },
       roots: [iso.home],

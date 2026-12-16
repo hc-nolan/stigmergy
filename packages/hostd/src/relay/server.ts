@@ -233,7 +233,9 @@ export class RelayServer {
         if (typeof frame !== "string") throw badParams("frame is a string");
         const encoding = params.encoding;
         if (encoding !== undefined && encoding !== "base64") throw badParams("unknown encoding");
-        return { offset: agent.input(frame, encoding, params.more === true) };
+        return {
+          offset: agent.input(frame, encoding, params.more === true, params.unlogged === true),
+        };
       }
       case "stop":
         return { stopped: await agent.stop() };
