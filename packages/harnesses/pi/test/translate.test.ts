@@ -67,6 +67,30 @@ describe("a turn", () => {
     expect(status).toMatchObject({ type: "status", status: "running", since: 1000 });
   });
 
+  it("keeps the images a prompt carried, words or none, so the transcript can show them", () => {
+    const png = { type: "image", data: "AA==", mimeType: "image/png" };
+    const { events } = run([
+      chunk(0, record("in", { type: "prompt", message: "why is this red?", images: [png] })),
+      chunk(40, record("in", { type: "follow_up", message: "", images: [png] })),
+      // A log from before the hub typed each block still reads back.
+      chunk(
+        80,
+        record("in", {
+          type: "prompt",
+          message: "",
+          images: [{ data: "AA==", mimeType: "image/png" }],
+        }),
+      ),
+    ]);
+
+    const images = [{ data: "AA==", mimeType: "image/png" }];
+    expect(lines(events).filter((event) => event.type === "message")).toEqual([
+      { type: "message", id: "u0", role: "user", text: "why is this red?", images },
+      expect.objectContaining({ role: "user", text: "", images }),
+      expect.objectContaining({ role: "user", text: "", images }),
+    ]);
+  });
+
   it("streams deltas into the message its message_end writes", () => {
     const { events, coalesce } = run([
       chunk(

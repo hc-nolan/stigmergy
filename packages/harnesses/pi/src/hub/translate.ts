@@ -10,6 +10,7 @@
 
 import {
   type CommandInfo,
+  type ImageAttachment,
   isThinkingLevel,
   type LivePatch,
   type ModelInfo,
@@ -229,11 +230,18 @@ function onInput(draft: Draft, record: Json, ts: number, offset: number): void {
 
   // A prompt, a steer and a follow-up all put a message into the conversation.
   if (type === "prompt" || type === "steer" || type === "follow_up") {
-    const text = str(record.message) ?? str((record.message as Json | undefined)?.text);
-    if (text !== undefined && text !== "") {
+    const text = str(record.message) ?? str((record.message as Json | undefined)?.text) ?? "";
+    const images = imagesOf(record.images);
+    if (text !== "" || images.length > 0) {
       draft.events.push({
         ts,
-        event: { type: "message", id: `u${offset}`, role: "user", text },
+        event: {
+          type: "message",
+          id: `u${offset}`,
+          role: "user",
+          text,
+          ...(images.length === 0 ? {} : { images }),
+        },
       });
     }
     return;
@@ -804,6 +812,22 @@ function parse(line: string): Json | undefined {
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The images a prompt frame carried. Logs written before the hub typed each block hold them without
+ * `type`, so a block is read by its data and MIME type alone.
+ */
+function imagesOf(value: unknown): ImageAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const images: ImageAttachment[] = [];
+  for (const block of value) {
+    const data = str((block as Json | undefined)?.data);
+    const mimeType = str((block as Json | undefined)?.mimeType);
+    if (data !== undefined && data !== "" && mimeType !== undefined)
+      images.push({ data, mimeType });
+  }
+  return images;
 }
 
 function num(value: unknown): number | undefined {

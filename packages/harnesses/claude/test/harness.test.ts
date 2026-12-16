@@ -121,6 +121,17 @@ describe("a command", () => {
         ],
       },
     ]);
+    // The API refuses an empty text block, so an image sent with no words goes on its own.
+    expect(
+      frames({ type: "prompt", text: "", images: [{ mimeType: "image/png", data: "AAAA" }] }),
+    ).toEqual([
+      {
+        type: "prompt",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+        ],
+      },
+    ]);
   });
 
   it("steers by interrupting and sending, because the CLI cannot fold a message into a turn", () => {

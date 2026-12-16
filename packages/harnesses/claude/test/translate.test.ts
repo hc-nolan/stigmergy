@@ -537,7 +537,7 @@ describe("the operator's own turn", () => {
     ]);
   });
 
-  it("keeps the words of a prompt that carries an image beside them", () => {
+  it("keeps the words of a prompt and the image beside them", () => {
     const { events } = run([
       chunk(
         0,
@@ -552,11 +552,17 @@ describe("the operator's own turn", () => {
     ]);
 
     expect(lines(events)).toEqual([
-      { type: "message", id: "u0", role: "user", text: "why is this red?" },
+      {
+        type: "message",
+        id: "u0",
+        role: "user",
+        text: "why is this red?",
+        images: [{ data: "AA==", mimeType: "image/png" }],
+      },
     ]);
   });
 
-  it("says a prompt arrived when it was an image and no words", () => {
+  it("keeps a prompt that was an image and no words", () => {
     const { events } = run([
       chunk(
         0,
@@ -570,7 +576,13 @@ describe("the operator's own turn", () => {
     ]);
 
     expect(lines(events)).toEqual([
-      { type: "message", id: "u0", role: "user", text: "(an image)" },
+      {
+        type: "message",
+        id: "u0",
+        role: "user",
+        text: "",
+        images: [{ data: "AA==", mimeType: "image/png" }],
+      },
     ]);
   });
 

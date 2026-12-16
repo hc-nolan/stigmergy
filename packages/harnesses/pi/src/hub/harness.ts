@@ -197,5 +197,8 @@ function withImages(
   message: string,
   images: ImageAttachment[] | undefined,
 ): Record<string, unknown> {
-  return { ...frame, message, ...(images === undefined ? {} : { images }) };
+  if (images === undefined || images.length === 0) return { ...frame, message };
+  // pi takes each image as a typed content block, the shape its own transcript stores them in.
+  const blocks = images.map(({ data, mimeType }) => ({ type: "image", data, mimeType }));
+  return { ...frame, message, images: blocks };
 }
