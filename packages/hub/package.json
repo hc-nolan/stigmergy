@@ -12,6 +12,7 @@
   "dependencies": {
     "@stigmergy-dev/harness-claude": "workspace:*",
     "@stigmergy-dev/harness-pi": "workspace:*",
+    "@stigmergy-dev/harness-pty": "workspace:*",
     "@stigmergy-dev/hostd": "workspace:*",
     "@stigmergy-dev/protocol": "workspace:*",
     "ws": "^8.23.2"

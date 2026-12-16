@@ -2,11 +2,24 @@
   "name": "@stigmergy-dev/harness-pty",
   "version": "0.0.0",
   "private": true,
-  "description": "The pty harness.",
+  "description": "The pty harness: a terminal session, its companion, and the translator from its frames.",
   "license": "Apache-2.0",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host/main.ts"
+  },
   "scripts": {
+    "build": "tsdown",
     "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@stigmergy-dev/testing": "workspace:*",
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.10",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@stigmergy-dev/protocol": "workspace:*"
   }
 }

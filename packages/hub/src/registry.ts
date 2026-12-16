@@ -6,13 +6,14 @@
 
 import { claudeHarness } from "@stigmergy-dev/harness-claude";
 import { piHarness } from "@stigmergy-dev/harness-pi";
+import { ptyHarness } from "@stigmergy-dev/harness-pty";
 import type { Harness, HarnessName } from "@stigmergy-dev/protocol";
 
-/** The harnesses a hub process carries. Injected in tests; `pi` and `claude` are what M2 ships. */
+/** The harnesses a hub process carries. Injected in tests; `pi`, `claude` and `pty` are what M2 ships. */
 export class HarnessRegistry {
   readonly #harnesses = new Map<HarnessName, Harness>();
 
-  constructor(harnesses: readonly Harness[] = [piHarness, claudeHarness]) {
+  constructor(harnesses: readonly Harness[] = [piHarness, claudeHarness, ptyHarness]) {
     for (const harness of harnesses) {
       if (this.#harnesses.has(harness.name)) {
         throw new Error(`two harnesses are named ${JSON.stringify(harness.name)}`);

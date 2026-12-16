@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node packages/hub/src/main.ts",
     "build:web": "pnpm --filter @stigmergy-dev/web build",
-    "build:companions": "pnpm --filter @stigmergy-dev/harness-claude build",
+    "build:companions": "pnpm --filter @stigmergy-dev/harness-claude --filter @stigmergy-dev/harness-pty build",
     "typecheck": "pnpm -r --no-bail typecheck",
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
