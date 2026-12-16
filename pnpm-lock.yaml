@@ -82,7 +82,24 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.2(@types/node@26.6.12))
 
-  packages/harnesses/pty: {}
+  packages/harnesses/pty:
+    dependencies:
+      '@stigmergy-dev/protocol':
+        specifier: workspace:*
+        version: link:../../protocol
+    devDependencies:
+      '@stigmergy-dev/testing':
+        specifier: workspace:*
+        version: link:../../testing
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      tsdown:
+        specifier: ^0.23.10
+        version: 0.23.10(typescript@7.0.2)
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.2(@types/node@26.6.12))
 
   packages/hostd:
     dependencies:
@@ -108,6 +125,9 @@ importers:
       '@stigmergy-dev/harness-pi':
         specifier: workspace:*
         version: link:../harnesses/pi
+      '@stigmergy-dev/harness-pty':
+        specifier: workspace:*
+        version: link:../harnesses/pty
       '@stigmergy-dev/hostd':
         specifier: workspace:*
         version: link:../hostd
@@ -1158,10 +1178,6 @@ packages:
     resolution: {integrity: sha512-b/8GRMdnY4cqkfCLyaFpTGIv1qwfi3oT0mWaepwT++6Z/ZrYehNfZZ2JDKVLKGhNoEkS3IIB1ELtCT0XS5DtOA==}
     engines: {node: '>=20.0.0'}
 
-  tinyexec@1.5.0:
-    resolution: {integrity: sha512-3ceVRkbEofk74zXCqiwhSlbxt62E8qveDnmC7Fn1d9FZ1cIgk1/fcZWzq+vBpWg+GRpQ8jbzDCFS/ZasEbkp6w==}
-    engines: {node: '>=18'}
-
   tinyexec@1.5.1:
     resolution: {integrity: sha512-ncVVchJeBcLMSNzA59tp8kx2Z6KYoQxMexzwWxBAA5NctPBN2iJxAlfRAgIGAnnTCevY3MPO0MA2aPE070LYfw==}
     engines: {node: '>=18'}
@@ -2117,8 +2133,6 @@ snapshots:
 
   tinybench@6.2.5: {}
 
-  tinyexec@1.5.0: {}
-
   tinyexec@1.5.1: {}
 
   tinyglobby@0.2.17:
@@ -2233,7 +2247,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.5
-      tinyexec: 1.5.0
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.4.2(@types/node@26.6.12)
       why-is-node-running: 3.2.1

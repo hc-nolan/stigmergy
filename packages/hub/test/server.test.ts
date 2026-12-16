@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { claudeHarness } from "@stigmergy-dev/harness-claude";
 import { PI_CAPABILITIES, piArgv, piHarness } from "@stigmergy-dev/harness-pi";
+import { ptyHarness } from "@stigmergy-dev/harness-pty";
 import {
   type ClientMessage,
   type Harness,
@@ -2184,5 +2186,80 @@ describe("the model and the thinking level", () => {
     wire.send({ type: "models", id: 6, harness: "claude" });
     await wire.until((frames) => frames.some((frame) => frame.type === "models" && frame.id === 6));
     expect(wire.of("models")[1]?.items).toEqual([]);
+  }, 30_000);
+});
+
+// A terminal session end to end: the hub spawns the pty companion on the fake host, which runs the
+// real util-linux `script` over `sh`. Nothing here is an agent; the shell is what a terminal runs.
+describe.skipIf(process.platform !== "linux")("a terminal session", () => {
+  /** The pty harness, shipping its companion from source: a bundle that imports it and starts it. */
+  const ptyFromSource: Harness = {
+    ...ptyHarness,
+    companion: {
+      name: "pty",
+      bundle: () => {
+        const main = pathToFileURL(
+          join(import.meta.dirname, "..", "..", "harnesses", "pty", "src", "host", "main.ts"),
+        ).href;
+        return new TextEncoder().encode(`import { main } from ${JSON.stringify(main)};\nmain();\n`);
+      },
+    },
+  };
+
+  it("runs a command in a terminal, shows its output, and keeps the keystrokes out of the log", async () => {
+    const opened = await open({ spawn: false, registry: new HarnessRegistry([ptyFromSource]) });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
+    expect(wire.of("harnesses")[0]?.items).toContainEqual(
+      expect.objectContaining({ name: "pty", installed: true }),
+    );
+
+    wire.send({
+      type: "spawn",
+      id: 1,
+      harness: "pty",
+      cwd: opened.iso.home,
+      command: "sh",
+      cols: 90,
+      rows: 20,
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    const sessionId = wire.of("spawned").find((frame) => frame.id === 1)?.sessionId as SessionId;
+    wire.send({ type: "follow", id: 2, sessionId, after: 0 });
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "idle");
+
+    // Typed in a sum, so the answer is something only the shell could have written.
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId,
+      command: { type: "input", text: "echo hunter$((40+2)); stty size\r" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const shown = (): string =>
+      wire
+        .of("event")
+        .flatMap((frame) => (frame.event.type === "terminal" ? [frame.event.data] : []))
+        .join("");
+    await untilTrue(() => shown().includes("hunter42") && shown().includes("20 90"));
+    expect(wire.of("event").map((frame) => frame.event)).toContainEqual(
+      expect.objectContaining({ type: "terminal-size", cols: 90, rows: 20 }),
+    );
+
+    // What went down is in the raw log only as its length.
+    const raw = readFileSync(opened.host.logPath(sessionId), "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as RawRecord);
+    const typed = raw.filter((record) => "dir" in record && record.dir === "in");
+    expect(typed.length).toBeGreaterThan(0);
+    for (const record of typed) expect(record).toMatchObject({ data: "", unlogged: true });
+
+    // Typing `exit` ends the shell, and the session with it.
+    wire.send({ type: "command", id: 4, sessionId, command: { type: "input", text: "exit\r" } });
+    await untilEvent(wire, (event) => event.type === "status" && event.status === "exited");
+    expect(getSession(opened.db, sessionId)?.status).toBe("exited");
   }, 30_000);
 });
