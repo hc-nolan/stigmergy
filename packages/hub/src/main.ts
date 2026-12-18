@@ -11,12 +11,15 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { contentHash } from "@stigmergy-dev/protocol";
 import { connectHostd } from "./host.ts";
+import type { OidcSettings } from "./oidc.ts";
 import { type HubFlags, startHub } from "./program.ts";
 
 /** The workspace hostd entry this build spawns until the bundle install lands (ADR 0026 §1). */
 const WORKSPACE_HOSTD = resolve(import.meta.dirname, "..", "..", "hostd", "src", "main.ts");
 /** The built web package the hub serves by default. */
 const WORKSPACE_WEB = resolve(import.meta.dirname, "..", "..", "web", "build");
+/** The environment variable the OIDC client secret is read from. */
+const OIDC_SECRET_ENV = "STIGMERGY_OIDC_CLIENT_SECRET";
 
 function parseFlags(argv: string[]): HubFlags {
   const flags: HubFlags = {
@@ -25,6 +28,12 @@ function parseFlags(argv: string[]): HubFlags {
     webRoot: WORKSPACE_WEB,
     host: hostname(),
   };
+  const oidc: {
+    issuer?: string;
+    clientId?: string;
+    publicOrigin?: string;
+    allowedSubjects: string[];
+  } = { allowedSubjects: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
@@ -65,11 +74,63 @@ function parseFlags(argv: string[]): HubFlags {
         flags.idleCloseMinutes = minutes;
         break;
       }
+      case "--oidc-issuer":
+        oidc.issuer = take("--oidc-issuer");
+        break;
+      case "--oidc-client-id":
+        oidc.clientId = take("--oidc-client-id");
+        break;
+      case "--oidc-allow":
+        oidc.allowedSubjects.push(take("--oidc-allow"));
+        break;
+      case "--public-origin":
+        oidc.publicOrigin = take("--public-origin");
+        break;
       default:
         throw new Error(`unknown flag ${flag}`);
     }
   }
+  const settings = oidcSettings(oidc);
+  if (settings !== undefined) flags.oidc = settings;
   return flags;
+}
+
+/**
+ * Sign-in is on when any of its flags is given, and then every one of them is required. The client
+ * secret comes from the environment, so it stays out of the process list and shell history.
+ */
+function oidcSettings(given: {
+  issuer?: string;
+  clientId?: string;
+  publicOrigin?: string;
+  allowedSubjects: string[];
+}): OidcSettings | undefined {
+  const any =
+    given.issuer !== undefined ||
+    given.clientId !== undefined ||
+    given.publicOrigin !== undefined ||
+    given.allowedSubjects.length > 0;
+  if (!any) return undefined;
+  const clientSecret = process.env[OIDC_SECRET_ENV];
+  if (
+    given.issuer === undefined ||
+    given.clientId === undefined ||
+    given.publicOrigin === undefined ||
+    given.allowedSubjects.length === 0 ||
+    clientSecret === undefined ||
+    clientSecret === ""
+  ) {
+    throw new Error(
+      `sign-in needs --oidc-issuer, --oidc-client-id, --public-origin, at least one --oidc-allow, and ${OIDC_SECRET_ENV} set`,
+    );
+  }
+  return {
+    issuer: given.issuer,
+    clientId: given.clientId,
+    clientSecret,
+    allowedSubjects: given.allowedSubjects,
+    publicOrigin: given.publicOrigin,
+  };
 }
 
 async function main(): Promise<void> {

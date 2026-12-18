@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { HostdClient } from "@stigmergy-dev/hostd";
 import { openDatabase } from "./db.ts";
 import { EventLog } from "./events.ts";
+import type { OidcSettings } from "./oidc.ts";
 import { databasePath } from "./paths.ts";
 import { HarnessRegistry } from "./registry.ts";
 import { createHubServer, type HubServer } from "./server.ts";
@@ -25,6 +26,8 @@ export interface HubFlags {
    * exit check runs with nothing killed under the operator (ADR 0029).
    */
   idleCloseMinutes?: number;
+  /** Sign-in through an OIDC provider. Absent: only a page on this machine gets in. */
+  oidc?: OidcSettings;
 }
 
 /** What the program started, and the one call that stops it again. */
@@ -50,6 +53,7 @@ export async function startHub(flags: HubFlags, hostd: HostdClient): Promise<Sta
     port: flags.port,
     ...(flags.token === undefined ? {} : { token: flags.token }),
     ...(flags.idleCloseMinutes === undefined ? {} : { idleCloseMinutes: flags.idleCloseMinutes }),
+    ...(flags.oidc === undefined ? {} : { oidc: flags.oidc }),
   });
   return {
     hub,

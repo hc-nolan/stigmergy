@@ -130,6 +130,34 @@ describe("a request in flight when the hub goes away", () => {
   });
 });
 
+describe("signing in", () => {
+  it("says hello with no token when the hub answers that the cookie is enough", async () => {
+    Object.assign(globalThis, { fetch: async () => new Response(null, { status: 204 }) });
+    const { socket } = await connected();
+    expect(JSON.parse(socket.sent[0] ?? "{}")).toEqual({ type: "hello", token: "" });
+  });
+
+  it("goes to sign in, and back to this page, when the hub asks for it", async () => {
+    const assigned: string[] = [];
+    Object.assign(globalThis, {
+      fetch: async () => new Response("https://hub.example.org/auth/login\n", { status: 401 }),
+      location: {
+        protocol: "https:",
+        host: "hub.test",
+        pathname: "/sessions/a",
+        search: "?tab=1",
+        assign: (url: string) => assigned.push(url),
+      },
+    });
+    const client = new HubClient();
+    await client.connect();
+    expect(assigned).toEqual([
+      `https://hub.example.org/auth/login?next=${encodeURIComponent("/sessions/a?tab=1")}`,
+    ]);
+    expect(FakeSocket.made).toEqual([]);
+  });
+});
+
 describe("what a session's agent offers", () => {
   it("keeps the options frame it is sent, per session", async () => {
     const { client, socket } = await connected();

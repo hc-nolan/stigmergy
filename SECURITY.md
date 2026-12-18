@@ -3,7 +3,7 @@
 Stigmergy runs agent sessions on the machines you point it at, and a harness runs shell commands, so a
 hub is remote code execution by design. Its authentication and the network it sits on are the whole of
 the boundary. It is **pre-1.0 and not ready to be exposed**: run it where only you can reach it, or
-behind a reverse proxy that authenticates, and never on a network you would not hand a terminal to.
+behind a reverse proxy with sign-in through an OIDC provider configured (ADR 0044), and never on a network you would not hand a terminal to.
 
 ## Reporting a vulnerability
 

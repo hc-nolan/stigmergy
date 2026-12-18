@@ -12,6 +12,7 @@ export {
 export * from "./fake-claude/index.ts";
 export { FAKE_HOSTD_HASH, FakeHost, type FakeHostOptions } from "./fake-host/host.ts";
 export { FakeRelay } from "./fake-host/relay.ts";
+export { FakeOidc, type FakeOidcOptions } from "./fake-oidc.ts";
 export * from "./fake-pi/index.ts";
 export {
   alive,

@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -120,6 +120,24 @@ const MIGRATIONS: readonly (readonly string[])[] = [
        provider text,
        resolved_model text,
        primary key (harness, value)
+     ) strict`,
+  ],
+  [
+    // Signing in through an OIDC provider (oidc.ts). A sign-in waiting on the provider, keyed by
+    // the state it sent, and a signed-in browser, keyed by the hash of its cookie: both outlive a
+    // restart, and neither holds a token a reader of this file could present.
+    `create table auth_login (
+       state text primary key,
+       verifier text not null,
+       nonce text not null,
+       next text not null,
+       expires_at integer not null
+     ) strict`,
+    `create table auth_session (
+       token_hash text primary key,
+       subject text not null,
+       created_at integer not null,
+       expires_at integer not null
      ) strict`,
   ],
 ];
