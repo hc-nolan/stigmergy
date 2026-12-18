@@ -171,8 +171,8 @@ async function save(item: QueuedMessage): Promise<void> {
     font-size: 0.9rem;
     padding: 0.25rem 0.4rem;
     border: 1px solid var(--line);
-    border-radius: 0.4rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
@@ -181,8 +181,8 @@ async function save(item: QueuedMessage): Promise<void> {
     font-size: 0.8rem;
     padding: 0.2rem 0.45rem;
     border: 1px solid var(--line);
-    border-radius: 0.4rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
     white-space: nowrap;
   }

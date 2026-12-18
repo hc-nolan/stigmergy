@@ -7,6 +7,7 @@ import { HubClient } from "../lib/hub.svelte.ts";
 import SessionList from "../lib/SessionList.svelte";
 import SessionPane from "../lib/SessionPane.svelte";
 import TabStrip from "../lib/TabStrip.svelte";
+import "../lib/theme.css";
 
 const hub = new HubClient();
 
@@ -75,50 +76,6 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
 </div>
 
 <style>
-  :global(html) {
-    --page: #fbfbfa;
-    --surface: #ffffff;
-    --mine: #eef2ff;
-    --line: #d9d9d6;
-    --ink: #1a1a19;
-    --quiet: #6b6b66;
-    --card: #c2410c;
-    --accent: #4f46e5;
-    --error: #b91c1c;
-    --warning: #a16207;
-    --mono: ui-monospace, sfmono-regular, menlo, monospace;
-    height: 100%;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :global(html) {
-      --page: #17171a;
-      --surface: #202024;
-      --mine: #262b3d;
-      --line: #3a3a40;
-      --ink: #ececf1;
-      --quiet: #a3a3ad;
-      --card: #fb923c;
-      --accent: #a5b4fc;
-      --error: #f87171;
-      --warning: #fbbf24;
-    }
-  }
-
-  :global(body) {
-    margin: 0;
-    height: 100%;
-    background: var(--page);
-    color: var(--ink);
-    font-family: system-ui, sans-serif;
-    font-size: 16px;
-    line-height: 1.45;
-  }
-
-  :global(*) {
-    box-sizing: border-box;
-  }
-
   .app {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

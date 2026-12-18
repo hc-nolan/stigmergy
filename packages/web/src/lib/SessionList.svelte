@@ -223,7 +223,7 @@ async function submit(): Promise<void> {
     padding: 0.5rem;
     margin: 0.5rem;
     border: 1px solid var(--line);
-    border-radius: 0.6rem;
+    border-radius: var(--radius);
     background: var(--surface);
   }
 
@@ -241,8 +241,8 @@ async function submit(): Promise<void> {
     font-size: 0.9rem;
     padding: 0.35rem 0.5rem;
     border: 1px solid var(--line);
-    border-radius: 0.4rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
@@ -279,7 +279,7 @@ async function submit(): Promise<void> {
     color: inherit;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 0.6rem;
+    border-radius: var(--radius);
     padding: 0.5rem 0.65rem;
   }
 

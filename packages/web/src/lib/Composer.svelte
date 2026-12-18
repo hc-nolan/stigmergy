@@ -276,7 +276,7 @@ function onkeydown(event: KeyboardEvent): void {
     max-width: 8rem;
     object-fit: cover;
     border: 1px solid var(--line);
-    border-radius: 0.4rem;
+    border-radius: var(--radius);
   }
 
   .detach {
@@ -298,7 +298,7 @@ function onkeydown(event: KeyboardEvent): void {
     margin: 0 0 0.25rem;
     padding: 0.25rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
     background: var(--page);
     z-index: 1;
   }
@@ -308,7 +308,7 @@ function onkeydown(event: KeyboardEvent): void {
     gap: 0.5rem;
     align-items: baseline;
     padding: 0.3rem 0.5rem;
-    border-radius: 0.35rem;
+    border-radius: var(--radius);
     cursor: pointer;
     min-width: 0;
   }
@@ -318,7 +318,7 @@ function onkeydown(event: KeyboardEvent): void {
   }
 
   .name {
-    font-family: ui-monospace, monospace;
+    font-family: var(--mono);
     white-space: nowrap;
   }
 
@@ -343,8 +343,8 @@ function onkeydown(event: KeyboardEvent): void {
     font: inherit;
     padding: 0.45rem 0.6rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
@@ -352,9 +352,22 @@ function onkeydown(event: KeyboardEvent): void {
     font: inherit;
     padding: 0.45rem 0.8rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
+  }
+
+  button[type="submit"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+
+  button[type="submit"]:disabled {
+    border-color: var(--line);
+    background: var(--raised);
+    color: var(--quiet);
   }
 
   button:disabled {

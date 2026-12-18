@@ -134,13 +134,15 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
   }
 
   .message {
-    border: 1px solid var(--line);
-    border-radius: 0.75rem;
-    padding: 0.5rem 0.75rem;
-    background: var(--surface);
+    padding: 0.25rem 0;
   }
 
+  /* The operator's prompt is the one thing in the flow that is not the agent talking, so it is
+     tinted and ruled with the accent to mark where a turn starts. */
   .message.user {
+    padding: 0.4rem 0.6rem 0.4rem 0.75rem;
+    border-left: 2px solid var(--accent);
+    border-radius: 0 var(--radius) var(--radius) 0;
     background: var(--mine);
   }
 
@@ -156,14 +158,12 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     max-width: 100%;
     max-height: 16rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
   }
 
   .who {
     margin: 0 0 0.25rem;
-    font-size: 0.75rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: 11px;
     color: var(--quiet);
   }
 
@@ -186,6 +186,17 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     font-style: italic;
   }
 
+  .message.user .who {
+    color: var(--accent);
+  }
+
+  .message.user .text {
+    color: var(--bright);
+    font-family: var(--sans);
+    font-size: 14.5px;
+    line-height: 1.6;
+  }
+
   .tool {
     border-left: 2px solid var(--line);
     padding: 0 0 0 0.6rem;
@@ -206,7 +217,7 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
 
   .badge {
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
     padding: 0 0.35rem;
     font-size: 0.75rem;
   }
@@ -229,10 +240,23 @@ let { row, oncommand }: { row: Row; oncommand: (command: ClientCommand) => void 
     color: var(--quiet);
   }
 
+  .result {
+    max-height: 45vh;
+    overflow-y: auto;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--code);
+  }
+
+  .badge.ok {
+    color: var(--ok);
+  }
+
   .notice,
   .desk {
     border: 1px solid var(--card);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
     padding: 0.4rem 0.55rem;
   }
 
