@@ -70,6 +70,9 @@ const blocks = $derived(parse(text));
 <style>
   .markdown {
     display: block;
+    font-family: var(--sans);
+    font-size: 14.5px;
+    line-height: 1.6;
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -91,21 +94,21 @@ const blocks = $derived(parse(text));
   .markdown :global(pre) {
     margin: 0.4rem 0;
     padding: 0.5rem 0.6rem;
-    background: var(--page);
+    background: var(--code);
     border: 1px solid var(--line);
-    border-radius: 0.4rem;
+    border-radius: var(--radius);
     overflow-x: auto;
-    font-family: var(--mono), monospace;
+    font-family: var(--mono);
     font-size: 0.82rem;
     white-space: pre;
   }
 
   .markdown :global(code) {
-    font-family: var(--mono), monospace;
+    font-family: var(--mono);
     font-size: 0.85em;
-    background: var(--page);
+    background: var(--code);
     border: 1px solid var(--line);
-    border-radius: 0.25rem;
+    border-radius: var(--radius);
     padding: 0.05rem 0.2rem;
   }
 
@@ -151,6 +154,8 @@ const blocks = $derived(parse(text));
   }
 
   .markdown :global(a) {
-    color: var(--accent);
+    color: var(--bright);
+    text-decoration-color: var(--dim);
+    text-underline-offset: 3px;
   }
 </style>

@@ -137,8 +137,9 @@ const missing = $derived(unanswered(card.questions, picks));
 
 <style>
   .card {
-    border: 1px solid var(--card);
-    border-radius: 0.75rem;
+    border: 1px solid var(--card-line);
+    border-left: 2px solid var(--card);
+    border-radius: var(--radius);
     background: var(--surface);
     padding: 0.6rem 0.75rem;
     margin: 0 0 0.5rem;
@@ -149,6 +150,7 @@ const missing = $derived(unanswered(card.questions, picks));
   .title {
     margin: 0;
     font-weight: 600;
+    color: var(--card);
   }
 
   .question {
@@ -191,7 +193,7 @@ const missing = $derived(unanswered(card.questions, picks));
     font: inherit;
     padding: 0.4rem 0.55rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
     background: var(--page);
     color: inherit;
     min-width: 0;
@@ -226,8 +228,8 @@ const missing = $derived(unanswered(card.questions, picks));
     font: inherit;
     padding: 0.35rem 0.5rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
@@ -249,8 +251,8 @@ const missing = $derived(unanswered(card.questions, picks));
     font: inherit;
     padding: 0.35rem 0.7rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 

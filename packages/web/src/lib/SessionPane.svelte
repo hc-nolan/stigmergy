@@ -169,7 +169,7 @@ let details = $state(false);
     font: inherit;
     padding: 0.35rem 0.7rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
     background: var(--surface);
     color: inherit;
   }
@@ -206,8 +206,8 @@ let details = $state(false);
     overflow-y: auto;
     background: var(--surface);
     border-top: 1px solid var(--line);
-    border-radius: 0.75rem 0.75rem 0 0;
-    box-shadow: 0 -0.5rem 1.5rem rgb(0 0 0 / 15%);
+    border-radius: var(--radius) var(--radius) 0 0;
+    box-shadow: 0 -0.5rem 1.5rem var(--shadow);
   }
 
   .backdrop {
@@ -217,7 +217,7 @@ let details = $state(false);
     padding: 0;
     border: 0;
     border-radius: 0;
-    background: rgb(0 0 0 / 30%);
+    background: var(--scrim);
   }
 
   .sheet-head {

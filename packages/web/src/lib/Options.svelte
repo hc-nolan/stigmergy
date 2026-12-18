@@ -129,8 +129,8 @@ function chosen(event: Event, hand: (value: string) => void): void {
     font-size: 0.8rem;
     padding: 0.15rem 0.3rem;
     border: 1px solid var(--line);
-    border-radius: 0.35rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
     max-width: 14rem;
   }

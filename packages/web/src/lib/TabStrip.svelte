@@ -72,7 +72,7 @@ function titleOf(sessionId: SessionId): string {
     max-width: 14rem;
     border: 1px solid var(--line);
     border-bottom: none;
-    border-radius: 0.5rem 0.5rem 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
     background: var(--page);
   }
 

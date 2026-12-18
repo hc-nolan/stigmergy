@@ -1,0 +1,80 @@
+/* The client's palette and type: every colour and font family the components use is a token
+   defined here, and a test fails on a colour written anywhere else. One dark skin of near-black
+   neutrals with a single amber accent; the chrome is monospace and prose is sans. */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces, darkest to lightest. */
+  --code: #080808;
+  --page: #0a0a0a;
+  --surface: #0e0e0e;
+  --raised: #141414;
+  --line: #262626;
+
+  /* Text, brightest to faintest. */
+  --bright: #ededed;
+  --ink: #d4d4d4;
+  --quiet: #7a7a7a;
+  --dim: #555555;
+
+  /* Meaning. A card waiting on the operator takes the accent. */
+  --accent: #f5a524;
+  --on-accent: #111111;
+  --card: var(--accent);
+  --card-line: color-mix(in srgb, var(--card) 35%, transparent);
+  --ok: #8bd17c;
+  --warning: #f5a524;
+  --error: #e5675f;
+  --magenta: #c9a0dc;
+
+  /* The operator's own message is tinted with the accent. */
+  --mine: color-mix(in srgb, var(--accent) 9%, transparent);
+  --selection: #3a2e14;
+  --shadow: rgb(0 0 0 / 40%);
+  --scrim: rgb(0 0 0 / 55%);
+
+  --radius: 3px;
+  --mono:
+    ui-monospace, "JetBrains Mono", "SF Mono", sfmono-regular, menlo, "Cascadia Mono",
+    "Roboto Mono", monospace;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", roboto, sans-serif;
+
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--page);
+  color: var(--ink);
+  font: 14px / 1.55 var(--mono);
+  -webkit-text-size-adjust: 100%;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--selection);
+  color: var(--bright);
+}
+
+::placeholder {
+  color: var(--dim);
+}
+
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* A phone zooms the page when it focuses a field set smaller than 16px. */
+input,
+textarea,
+select {
+  font-size: max(16px, 1em);
+}

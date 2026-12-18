@@ -85,8 +85,9 @@ function label(value: string): string {
 
 <style>
   .card {
-    border: 1px solid var(--card);
-    border-radius: 0.75rem;
+    border: 1px solid var(--card-line);
+    border-left: 2px solid var(--card);
+    border-radius: var(--radius);
     background: var(--surface);
     padding: 0.6rem 0.75rem;
     margin: 0 0 0.5rem;
@@ -97,6 +98,7 @@ function label(value: string): string {
   .title {
     margin: 0;
     font-weight: 600;
+    color: var(--card);
   }
 
   .message {
@@ -120,8 +122,8 @@ function label(value: string): string {
     font: inherit;
     padding: 0.35rem 0.5rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
@@ -129,8 +131,8 @@ function label(value: string): string {
     font: inherit;
     padding: 0.35rem 0.7rem;
     border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    background: var(--page);
+    border-radius: var(--radius);
+    background: var(--raised);
     color: inherit;
   }
 
