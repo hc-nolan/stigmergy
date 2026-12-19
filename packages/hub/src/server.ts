@@ -1303,17 +1303,27 @@ class Hub implements HubServer {
     let previous = before?.status;
     for (const event of events) {
       const previousStatus = previous ?? before?.status ?? "idle";
+      // An event older than this hub started was re-derived from the raw log, not news: it must
+      // not seed live state like when a turn began either.
+      const replaying = event.ts < this.#startedAt;
       if (event.type === "status") {
         ended = event.status;
-        if (event.status === "running") {
-          this.#turnStarted.set(sessionId, event.since ?? event.ts);
+        let turnMs: number | undefined;
+        if (!replaying) {
+          if (event.status === "running") {
+            this.#turnStarted.set(sessionId, event.since ?? event.ts);
+          } else {
+            const turnStart = this.#turnStarted.get(sessionId);
+            if (
+              event.status === "idle" &&
+              previousStatus === "running" &&
+              turnStart !== undefined
+            ) {
+              turnMs = event.ts - turnStart;
+            }
+            this.#turnStarted.delete(sessionId);
+          }
         }
-        const turnStart = this.#turnStarted.get(sessionId);
-        const turnMs =
-          event.status === "idle" && previousStatus === "running" && turnStart !== undefined
-            ? event.ts - turnStart
-            : undefined;
-        if (event.status !== "running") this.#turnStarted.delete(sessionId);
         if (before !== undefined) {
           notifications.push({
             id: sessionId,
@@ -1322,7 +1332,7 @@ class Hub implements HubServer {
             event,
             previous: previousStatus,
             ...(turnMs === undefined ? {} : { turnMs }),
-            replaying: event.ts < this.#startedAt,
+            replaying,
           });
         }
         previous = event.status;
@@ -1338,7 +1348,7 @@ class Hub implements HubServer {
           terminal,
           event,
           previous: previousStatus,
-          replaying: event.ts < this.#startedAt,
+          replaying,
         });
       }
     }

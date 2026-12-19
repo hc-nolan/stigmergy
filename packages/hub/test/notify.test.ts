@@ -163,6 +163,25 @@ describe("how often the operator is interrupted", () => {
     expect(pushes.map((payload) => payload.body)).toEqual(["finished", "waiting for you"]);
   });
 
+  it("rate limits cards among themselves while keeping their own window", () => {
+    const { pages, notifier, at } = recorder();
+    const first = input({
+      event: { type: "permission", id: "p1", kind: "confirm", title: "Allow?" },
+    });
+    expect(notifier.notify(first)).toBeDefined();
+    expect(
+      notifier.notify(
+        input({ event: { type: "permission", id: "p2", kind: "confirm", title: "Again?" } }),
+      ),
+    ).toBeUndefined();
+    expect(
+      notifier.notify(input({ event: { type: "question", id: "q1", questions: [] } })),
+    ).toBeUndefined();
+    at(1_000_000 + NOTIFY_RATE_MS + 1);
+    expect(notifier.notify(first)).toBeDefined();
+    expect(pages.map((payload) => payload.body)).toEqual(["waiting for you", "waiting for you"]);
+  });
+
   it("does not spend the rate-limit window on a decision that says nothing", () => {
     const { pages, notifier } = recorder();
     expect(notifier.notify(input({ replaying: true }))).toBeUndefined();

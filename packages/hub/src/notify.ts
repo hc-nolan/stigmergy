@@ -122,19 +122,18 @@ export class Notifier {
   notify(input: NotifyInput): NotifyPayload | undefined {
     const payload = notificationFor(input);
     if (payload === null) return undefined;
-    // A card is waiting on the operator: never let an earlier turn notice drown it. The tag still
-    // replaces an older banner about this session.
-    const urgent = input.event.type === "permission" || input.event.type === "question";
+    // A card is waiting on the operator: an earlier turn notice must not drown it. Cards still
+    // have a window of their own, so a loop of cards does not alert once per event.
+    const card = input.event.type === "permission" || input.event.type === "question";
+    const key = card ? `card:${payload.id}` : `turn:${payload.id}`;
     const now = this.#options.now?.() ?? Date.now();
-    if (!urgent) {
-      const rate = this.#options.rateMs ?? NOTIFY_RATE_MS;
-      const last = this.#last.get(payload.id);
-      if (last !== undefined && now - last < rate) return undefined;
-      this.#last.set(payload.id, now);
-      // Forget sessions that went away, or a long-lived hub keeps a map of ids.
-      if (this.#last.size > 200) {
-        for (const [id, at] of this.#last) if (now - at > 3_600_000) this.#last.delete(id);
-      }
+    const rate = this.#options.rateMs ?? NOTIFY_RATE_MS;
+    const last = this.#last.get(key);
+    if (last !== undefined && now - last < rate) return undefined;
+    this.#last.set(key, now);
+    // Forget sessions that went away, or a long-lived hub keeps a map of ids.
+    if (this.#last.size > 200) {
+      for (const [held, at] of this.#last) if (now - at > 3_600_000) this.#last.delete(held);
     }
     this.#deliver(payload, "page");
     // Push is the only channel when no page holds this session in front of the operator; when one
