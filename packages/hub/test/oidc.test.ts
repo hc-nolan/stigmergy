@@ -170,6 +170,52 @@ describe("signing in through an OIDC provider", () => {
     expect(frames.some((frame) => frame.type === "error")).toBe(false);
   });
 
+  it("lets a signed-in browser use the push routes, with mutations only from its own origin", async () => {
+    const opened = await open();
+    const { jar } = await signIn(opened);
+    const cookie = cookieHeader(jar);
+
+    const unauthorised = await fetch(`${opened.hub.url}/api/push`, { headers: PROXIED });
+    expect(unauthorised.status).toBe(401);
+
+    const info = await fetch(`${opened.hub.url}/api/push`, {
+      headers: { ...PROXIED, cookie },
+    });
+    expect(info.status).toBe(200);
+    expect(((await info.json()) as { enabled: boolean }).enabled).toBe(true);
+
+    const subscription = {
+      subscription: {
+        endpoint: "https://push.example.com/phone",
+        keys: { p256dh: "p256dh", auth: "auth" },
+      },
+      label: "phone",
+    };
+    const outside = await fetch(`${opened.hub.url}/api/push/subscribe`, {
+      method: "POST",
+      headers: {
+        ...PROXIED,
+        cookie,
+        "content-type": "application/json",
+        origin: "https://elsewhere.example",
+      },
+      body: JSON.stringify(subscription),
+    });
+    expect(outside.status).toBe(401);
+
+    const allowed = await fetch(`${opened.hub.url}/api/push/subscribe`, {
+      method: "POST",
+      headers: {
+        ...PROXIED,
+        cookie,
+        "content-type": "application/json",
+        origin: PUBLIC_ORIGIN,
+      },
+      body: JSON.stringify(subscription),
+    });
+    expect(allowed.status).toBe(200);
+  });
+
   it("does not take the cookie on a socket another site opened", async () => {
     const opened = await open();
     const { jar } = await signIn(opened);

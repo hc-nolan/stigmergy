@@ -16,7 +16,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { basename } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   type Capability,
@@ -56,6 +56,7 @@ import { type EventLog, MAX_PAGE } from "./events.ts";
 import { DEFAULT_IDLE_CLOSE_MINUTES, type IdleCandidate, idleForClose } from "./idle.ts";
 import { inputParts } from "./input.ts";
 import { listModels, rememberModels } from "./models.ts";
+import { Notifier, type NotifyInput, type NotifyPayload } from "./notify.ts";
 import {
   type AuthResponse,
   CALLBACK_PATH,
@@ -65,6 +66,8 @@ import {
   type OidcSettings,
   SignInError,
 } from "./oidc.ts";
+import { vapidPath } from "./paths.ts";
+import { describeDevice, PushService } from "./push.ts";
 import {
   editQueued,
   enqueue,
@@ -224,6 +227,8 @@ export interface HubServerOptions {
    * the M2 exit check is measured with no agent killed under the operator (ADR 0029).
    */
   idleCloseMinutes?: number;
+  /** Web push, when the caller built one from the same database or injected a test delivery. */
+  push?: PushService;
 }
 
 export interface HubServer {
@@ -246,6 +251,8 @@ export interface HubServer {
   sweepIdle(now?: number): Promise<readonly SessionId[]>;
   /** Stop every driver and close the server. The hostd connection is the caller's to close. */
   close(): Promise<void>;
+  /** The web push service, for tests and for the device list route. */
+  readonly push: PushService;
 }
 
 /** One client connection: what it follows, and nothing else. */
@@ -261,6 +268,10 @@ interface Connection {
   readonly subject: string | undefined;
   /** The `Cookie` header that session came in, checked again on every message. */
   readonly cookie: string | undefined;
+  /** What the page says about what it is showing, from its `visibility` command. */
+  visibility?: { sessionId: SessionId; visible: boolean; focused: boolean };
+  /** Answered the last ping: a socket that has not by the next one is gone. */
+  alive: boolean;
 }
 
 export async function createHubServer(options: HubServerOptions): Promise<HubServer> {
@@ -284,7 +295,13 @@ class Hub implements HubServer {
   readonly #bind: string;
   readonly #port: number;
   readonly #wss: WebSocketServer;
+  readonly push: PushService;
+  readonly #notifier: Notifier;
   readonly #connections = new Set<Connection>();
+  /** When this hub started: a committed event older than this was re-derived, not news. */
+  readonly #startedAt = Date.now();
+  /** When each session's current turn began, for the length in a finished notification. */
+  readonly #turnStarted = new Map<SessionId, number>();
   /** Who follows what: the only per-session state here, and it holds no events. */
   readonly #followers = new Map<SessionId, Set<Connection>>();
   /**
@@ -332,6 +349,8 @@ class Hub implements HubServer {
   readonly #idleCloseMinutes: number;
   /** The sweep's timer, when it runs. */
   #sweep: NodeJS.Timeout | undefined;
+  /** The socket heartbeat, so a suspended phone cannot hold a session watched forever. */
+  #heartbeat: NodeJS.Timeout | undefined;
   #closing: Promise<void> | undefined;
 
   constructor(options: HubServerOptions) {
@@ -345,6 +364,27 @@ class Hub implements HubServer {
     this.#bind = options.bind ?? "127.0.0.1";
     this.#port = options.port ?? 0;
     this.#idleCloseMinutes = options.idleCloseMinutes ?? DEFAULT_IDLE_CLOSE_MINUTES;
+    const logLine = (line: string): void => {
+      process.stderr.write(`hub: ${line}\n`);
+    };
+    this.push =
+      options.push ??
+      new PushService({
+        db: this.#db,
+        keysFile: defaultVapidFile(this.#db),
+        log: logLine,
+      });
+    this.#notifier = new Notifier({
+      page: (payload) => this.#notifyPages(payload),
+      push: (payload) => {
+        void this.push.send(payload).catch((error: unknown) => {
+          logLine(
+            `could not send a push notification: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      },
+      log: logLine,
+    });
     this.token = options.token ?? randomBytes(32).toString("hex");
     this.#oidc = options.oidc === undefined ? undefined : new Oidc(options.db, options.oidc);
     this.http = createServer((request, response) => this.#serve(request, response));
@@ -412,6 +452,23 @@ class Hub implements HubServer {
       registry: this.#registry,
       onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
     });
+    // A dropped connection normally closes its socket; a suspended phone or half-open network may
+    // not, and a stale `visible: true` would keep suppressing its notifications.
+    this.#heartbeat = setInterval(() => {
+      for (const connection of [...this.#connections]) {
+        if (!connection.alive) {
+          connection.socket.terminate();
+          continue;
+        }
+        connection.alive = false;
+        try {
+          connection.socket.ping();
+        } catch {
+          connection.socket.terminate();
+        }
+      }
+    }, 30_000);
+    this.#heartbeat.unref();
     // The idle sweep is off unless a window was asked for (ADR 0029). It looks far more often than
     // it acts, so a session that goes quiet is stopped promptly rather than on a coarse boundary.
     if (this.#idleCloseMinutes > 0) {
@@ -430,6 +487,7 @@ class Hub implements HubServer {
 
   async #shut(): Promise<void> {
     if (this.#sweep !== undefined) clearInterval(this.#sweep);
+    if (this.#heartbeat !== undefined) clearInterval(this.#heartbeat);
     const listening = new Promise<void>((resolve) => this.http.close(() => resolve()));
     // Nothing in flight is a client we owe a response: the drivers are stopping and every socket
     // here is about to be terminated, so waiting for keep-alive to lapse is a hang, not patience.
@@ -471,6 +529,10 @@ class Hub implements HubServer {
         if (!response.headersSent) respondText(response, 500, "sign-in failed\n");
         else response.destroy();
       });
+      return;
+    }
+    if (pathname === "/api/push" || pathname.startsWith("/api/push/")) {
+      void this.#servePush(request, response, pathname);
       return;
     }
     if (this.#webRoot === undefined) {
@@ -559,6 +621,81 @@ class Hub implements HubServer {
     response.end(answer.body);
   }
 
+  /**
+   * The push subscription store, for the page's bell. The VAPID public key is public by design; the
+   * private half never leaves the hub. Endpoints are capabilities, so the device list only says how
+   * many devices there are and what each was labelled. Every route needs the token the socket needs,
+   * or a signed-in browser's own session cookie for a same-origin mutation.
+   */
+  async #servePush(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+  ): Promise<void> {
+    if (!this.#pushAuthorised(request)) {
+      respondJson(response, 401, { error: "unauthorized" });
+      return;
+    }
+    if (pathname === "/api/push" && request.method === "GET") {
+      respondJson(response, 200, {
+        enabled: true,
+        publicKey: this.push.publicKey,
+        devices: this.push.devices().map(describeDevice),
+      });
+      return;
+    }
+    if (pathname === "/api/push/subscribe" && request.method === "POST") {
+      const body = await readJson(request);
+      if (body === undefined) {
+        respondJson(response, 400, { error: "expected a JSON object" });
+        return;
+      }
+      const device = this.push.add(body.subscription, body.label);
+      if (device === undefined) {
+        respondJson(response, 400, { error: "not a push subscription" });
+        return;
+      }
+      respondJson(response, 200, {
+        ok: true,
+        devices: this.push.devices().map(describeDevice),
+      });
+      return;
+    }
+    if (pathname === "/api/push/unsubscribe" && request.method === "POST") {
+      const body = await readJson(request);
+      if (body === undefined) {
+        respondJson(response, 400, { error: "expected a JSON object" });
+        return;
+      }
+      const removed = this.push.remove(body.endpoint);
+      respondJson(response, 200, {
+        ok: removed,
+        devices: this.push.devices().map(describeDevice),
+      });
+      return;
+    }
+    respondJson(response, 404, { error: "not found" });
+  }
+
+  /** Whether the request carried the hub's token as a bearer credential. */
+  #bearerAuthorised(request: IncomingMessage): boolean {
+    const header = request.headers.authorization;
+    if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+    return this.#authorised(header.slice("Bearer ".length).trim());
+  }
+
+  /**
+   * A push request's caller. Without sign-in that is the hub token; with sign-in a browser has a
+   * session cookie instead, and a mutation also has to come from the hub's own origin.
+   */
+  #pushAuthorised(request: IncomingMessage): boolean {
+    if (this.#bearerAuthorised(request)) return true;
+    if (this.#oidc === undefined) return false;
+    if (this.#oidc.subjectOf(request.headers.cookie) === undefined) return false;
+    if (request.method === "GET" || request.method === "HEAD") return true;
+    return request.headers.origin === this.#oidc.origin;
+  }
+
   #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     if (pathnameOf(request) !== WS_PATH) {
       socket.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
@@ -584,8 +721,12 @@ class Hub implements HubServer {
       welcomed: false,
       subject,
       cookie,
+      alive: true,
     };
     this.#connections.add(connection);
+    socket.on("pong", () => {
+      connection.alive = true;
+    });
     socket.on("message", (data) => this.#receive(connection, data));
     // A drop takes its follows with it. The drivers are not this connection's: a driver whose loop
     // ends is the server's to re-adopt, and `driver.failure` is where it says why (ADR 0025).
@@ -727,6 +868,24 @@ class Hub implements HubServer {
     const session = getSession(this.#db, sessionId);
     if (session === undefined) {
       this.#send(connection, errorFrame(id, "not-found", `no session ${sessionId}`));
+      return;
+    }
+    // Visibility is about the connection showing this session, not about the agent: the hub owns it
+    // and no harness is asked.
+    if (command.type === "visibility") {
+      if (typeof command.visible !== "boolean" || typeof command.focused !== "boolean") {
+        this.#send(
+          connection,
+          errorFrame(id, "bad-request", "a visibility command carries two booleans"),
+        );
+        return;
+      }
+      connection.visibility = {
+        sessionId,
+        visible: command.visible,
+        focused: command.focused,
+      };
+      this.#send(connection, { type: "ok", id });
       return;
     }
     const harness = this.#registry.get(session.harness);
@@ -1133,11 +1292,55 @@ class Hub implements HubServer {
     this.#trackCards(sessionId, events);
     if (live !== undefined) this.#applyLive(sessionId, live);
 
+    const before = getSession(this.#db, sessionId);
+    const terminal =
+      before === undefined
+        ? false
+        : (this.#registry.get(before.harness)?.capabilities.includes("terminal") ?? false);
+    const notifications: Omit<NotifyInput, "watchingAnywhere">[] = [];
     let ended: SessionStatus | undefined;
     let mode: string | undefined;
+    let previous = before?.status;
     for (const event of events) {
-      if (event.type === "status") ended = event.status;
-      if (event.type === "mode") mode = event.mode;
+      const previousStatus = previous ?? before?.status ?? "idle";
+      if (event.type === "status") {
+        ended = event.status;
+        if (event.status === "running") {
+          this.#turnStarted.set(sessionId, event.since ?? event.ts);
+        }
+        const turnStart = this.#turnStarted.get(sessionId);
+        const turnMs =
+          event.status === "idle" && previousStatus === "running" && turnStart !== undefined
+            ? event.ts - turnStart
+            : undefined;
+        if (event.status !== "running") this.#turnStarted.delete(sessionId);
+        if (before !== undefined) {
+          notifications.push({
+            id: sessionId,
+            title: basename(before.cwd),
+            terminal,
+            event,
+            previous: previousStatus,
+            ...(turnMs === undefined ? {} : { turnMs }),
+            replaying: event.ts < this.#startedAt,
+          });
+        }
+        previous = event.status;
+      } else if (event.type === "mode") {
+        mode = event.mode;
+      } else if (
+        before !== undefined &&
+        (event.type === "permission" || event.type === "question")
+      ) {
+        notifications.push({
+          id: sessionId,
+          title: basename(before.cwd),
+          terminal,
+          event,
+          previous: previousStatus,
+          replaying: event.ts < this.#startedAt,
+        });
+      }
     }
     // The mode has two writers, so the row follows whichever frame reported last (ADR 0032). It is
     // live state: written down and broadcast, not appended a second time.
@@ -1145,21 +1348,64 @@ class Hub implements HubServer {
       setSessionMode(this.#db, sessionId, mode);
       this.#broadcastSession(sessionId);
     }
-    if (ended === undefined) return;
-    // The row is live state the client is sent whole, so a status change is written down and
-    // broadcast rather than appended as an event (docs/architecture.md § Data model).
-    const session = getSession(this.#db, sessionId);
-    if (session === undefined) return;
-    setSessionStatus(this.#db, sessionId, ended);
-    // An answer that lands with nobody watching is what the desk is for (ADR 0029).
-    const settled = ended === "idle" || ended === "exited" || ended === "error";
-    const watched = (this.#followers.get(sessionId)?.size ?? 0) > 0;
-    if (settled && !watched) setUnread(this.#db, sessionId, true);
-    this.#broadcastSession(sessionId);
-    // The turn is over, so the next queued message goes down now rather than when someone looks.
-    // On `error` and `exited` the send is still attempted: the process may be there, and the
-    // restore path is what makes a relay that is not harmless rather than lossy.
-    void this.#drain(sessionId);
+    if (ended !== undefined) {
+      // The row is live state the client is sent whole, so a status change is written down and
+      // broadcast rather than appended as an event (docs/architecture.md § Data model).
+      const session = getSession(this.#db, sessionId);
+      if (session !== undefined) {
+        setSessionStatus(this.#db, sessionId, ended);
+        // An answer that lands with nobody watching is what the desk is for (ADR 0029).
+        const settled = ended === "idle" || ended === "exited" || ended === "error";
+        const watched = (this.#followers.get(sessionId)?.size ?? 0) > 0;
+        if (settled && !watched) setUnread(this.#db, sessionId, true);
+        this.#broadcastSession(sessionId);
+        // The turn is over, so the next queued message goes down now rather than when someone looks.
+        // On `error` and `exited` the send is still attempted: the process may be there, and the
+        // restore path is what makes a relay that is not harmless rather than lossy.
+        void this.#drain(sessionId);
+      }
+    }
+    for (const input of notifications) this.#notify(sessionId, input);
+  }
+
+  /**
+   * One notification through both channels: the page frame to every connection not showing this
+   * session, and web push unless some page is showing it. The decision above this may refuse it.
+   */
+  #notify(sessionId: SessionId, input: Omit<NotifyInput, "watchingAnywhere">): void {
+    this.#notifier.notify({
+      ...input,
+      watchingAnywhere: this.#watchingAnywhere(sessionId),
+    });
+  }
+
+  /** Whether any connection is following this session and says its page is visible and focused. */
+  #watchingAnywhere(sessionId: SessionId): boolean {
+    for (const connection of this.#connections) {
+      if (this.#watching(connection, sessionId)) return true;
+    }
+    return false;
+  }
+
+  #watching(connection: Connection, sessionId: SessionId): boolean {
+    const shown = connection.visibility;
+    return (
+      connection.cursor.has(sessionId) &&
+      shown?.sessionId === sessionId &&
+      shown.visible &&
+      shown.focused
+    );
+  }
+
+  /** The page channel: one `notify` frame to every connection not looking at this session. */
+  #notifyPages(payload: NotifyPayload): void {
+    const frame: HubFrame = { type: "notify", ...payload };
+    const sessionId = payload.id as SessionId;
+    for (const connection of this.#connections) {
+      if (!connection.welcomed) continue;
+      if (this.#watching(connection, sessionId)) continue;
+      this.#send(connection, frame);
+    }
   }
 
   /**
@@ -1640,6 +1886,14 @@ class Hub implements HubServer {
         message: `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
       });
       this.#broadcastSession(session.id);
+      this.#notify(session.id, {
+        id: session.id,
+        title: basename(session.cwd),
+        terminal: this.#registry.get(session.harness)?.capabilities.includes("terminal") === true,
+        event: { type: "status", status: "exited" },
+        previous: session.status,
+        idleClosed: true,
+      });
       stopped.push(session.id);
     }
     return stopped;
@@ -1658,9 +1912,7 @@ class Hub implements HubServer {
  * What a command needs from a session's harness before the harness sees it. `undefined` is a
  * command no capability gates: prompt, steer and follow-up are ungated because a session with no
  * way to take one is not a chat. `input`, `key` and `resize` are keystrokes and a grid, which only
- * a terminal has. `visibility` is about the
- * connection, no harness has a channel for it yet, and a refusal is better than an `ok` claiming
- * the hub did something with it.
+ * a terminal has. `visibility` is about the connection and the hub answers it itself.
  *
  * Written over the whole union so a new command type fails to compile until it is placed here.
  */
@@ -1761,6 +2013,50 @@ function numberField(value: unknown): number | undefined | null {
 
 function errorFrame(id: number, code: ClientErrorCode, message: string): HubFrame {
   return { type: "error", id, error: { code, message } };
+}
+
+/**
+ * Where the default push key pair lives: beside the hub's database, so an isolated or custom data
+ * directory keeps it with the rest of that hub's data.
+ */
+function defaultVapidFile(db: Database): string {
+  const location = db.location();
+  if (location === null || location === "" || location === ":memory:") return vapidPath();
+  return join(dirname(location), "vapid.json");
+}
+
+/** The most a push subscription request may send: a subscription is a few hundred bytes. */
+const MAX_PUSH_BODY = 16_384;
+
+/** One JSON object from a request body, or undefined when it is too large or not one. */
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of request) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      size += buffer.length;
+      if (size > MAX_PUSH_BODY) return undefined;
+      chunks.push(buffer);
+    }
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A JSON answer, never cached. */
+function respondJson(response: ServerResponse, status: number, value: unknown): void {
+  const body = `${JSON.stringify(value)}\n`;
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+  });
+  response.end(body);
 }
 
 /** A message's fields, whatever a client actually sent: each one is checked before it is used. */

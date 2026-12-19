@@ -11,9 +11,12 @@ import type {
   SessionInfo,
 } from "@stigmergy-dev/protocol";
 import { drives } from "./controls.ts";
+import type { HubClient } from "./hub.svelte.ts";
+import NotifyBell from "./NotifyBell.svelte";
 import { hint, showsUnread } from "./sessions.ts";
 
 let {
+  hub,
   sessions,
   opened,
   onopen,
@@ -21,6 +24,7 @@ let {
   onspawn,
   onmodels,
 }: {
+  hub?: HubClient;
   sessions: SessionInfo[];
   opened: SessionId | undefined;
   onopen: (sessionId: SessionId) => void;
@@ -83,6 +87,9 @@ async function submit(): Promise<void> {
 <aside class="sessions" data-testid="session-list">
   <header class="head">
     <h1>Stigmergy</h1>
+    {#if hub !== undefined}
+      <NotifyBell {hub} />
+    {/if}
     <button type="button" class="new" data-testid="new-session" onclick={() => (showForm = !showForm)}>
       New session
     </button>
