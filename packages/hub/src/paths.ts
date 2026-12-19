@@ -17,3 +17,11 @@ export function dataDir(env: NodeJS.ProcessEnv = process.env): string {
 export function databasePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(dataDir(env), "hub.db");
 }
+
+/**
+ * The web push key pair. Losing it invalidates every subscription already on a device, so it sits
+ * beside the hub's data rather than in memory or a temporary directory.
+ */
+export function vapidPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(dataDir(env), "vapid.json");
+}

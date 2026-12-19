@@ -4,6 +4,11 @@
 import type { HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
 import { HubClient } from "../lib/hub.svelte.ts";
+import {
+  listenForSessionOpen,
+  notifyFrom,
+  sessionFromHash,
+} from "../lib/notifications.ts";
 import SessionList from "../lib/SessionList.svelte";
 import SessionPane from "../lib/SessionPane.svelte";
 import TabStrip from "../lib/TabStrip.svelte";
@@ -14,7 +19,27 @@ const hub = new HubClient();
 // A client-only app (ADR 0008): the page opens the socket once it is in a browser, so nothing
 // here is ever rendered on the hub's side.
 onMount(() => {
-  void hub.connect();
+  hub.onNotify = (payload) => {
+    void notifyFrom(hub, payload);
+  };
+  const sync = (): void => {
+    void hub.syncVisibility();
+  };
+  document.addEventListener("visibilitychange", sync);
+  window.addEventListener("focus", sync);
+  window.addEventListener("blur", sync);
+  const stopListening =
+    "serviceWorker" in navigator ? listenForSessionOpen(hub, navigator.serviceWorker) : undefined;
+  void hub.connect().then(async () => {
+    const wanted = sessionFromHash(location.hash);
+    if (wanted !== undefined) await hub.open(wanted);
+  });
+  return () => {
+    document.removeEventListener("visibilitychange", sync);
+    window.removeEventListener("focus", sync);
+    window.removeEventListener("blur", sync);
+    stopListening?.();
+  };
 });
 
 async function spawn(harness: HarnessName, cwd: string, model?: string): Promise<void> {
@@ -41,6 +66,7 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
 
   <div class="list">
     <SessionList
+      {hub}
       sessions={hub.sessions}
       opened={hub.opened}
       harnesses={hub.harnesses}

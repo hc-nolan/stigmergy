@@ -36,6 +36,8 @@ import {
   listQueue,
   MAX_PAGE,
   openDatabase,
+  PushService,
+  type PushServiceOptions,
   type SessionRecord,
 } from "../src/index.ts";
 
@@ -96,6 +98,8 @@ interface OpenOptions {
   holdReads?: Promise<void>;
   /** The protocol versions the fake hostd speaks. Absent: the current one. */
   hostVersions?: number[];
+  /** Push delivery overrides for the hub's push service. */
+  push?: Partial<Omit<PushServiceOptions, "db" | "keysFile">>;
 }
 
 /**
@@ -188,12 +192,18 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
     );
   }
   const webRoot = options.web === true ? writeWebBuild(iso.dir) : undefined;
+  const push = new PushService({
+    db,
+    keysFile: join(iso.dir, "vapid.json"),
+    ...(options.push ?? {}),
+  });
   const hub = await createHubServer({
     db,
     log,
     host: options.holdReads === undefined ? client : heldReads(client, options.holdReads),
     registry: options.registry ?? new HarnessRegistry(),
     hostName: "box",
+    push,
     ...(webRoot === undefined ? {} : { webRoot }),
     ...(options.idleCloseMinutes === undefined
       ? {}
@@ -2261,5 +2271,187 @@ describe.skipIf(process.platform !== "linux")("a terminal session", () => {
     wire.send({ type: "command", id: 4, sessionId, command: { type: "input", text: "exit\r" } });
     await untilEvent(wire, (event) => event.type === "status" && event.status === "exited");
     expect(getSession(opened.db, sessionId)?.status).toBe("exited");
+  }, 30_000);
+});
+
+/** A push device registered through the hub's own route, as the page's bell does. */
+async function registerDevice(
+  hub: HubServer,
+  endpoint = "https://push.example.com/phone",
+  label = "phone",
+): Promise<void> {
+  const response = await fetch(`${hub.url}/api/push/subscribe`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${hub.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      subscription: { endpoint, keys: { p256dh: "p256dh", auth: "auth" } },
+      label,
+    }),
+  });
+  expect(response.status).toBe(200);
+}
+
+describe("device notifications", () => {
+  it("pushes a permission card while no page is watching, and names only the session", async () => {
+    const delivered: { body: string; endpoint: string; title: string }[] = [];
+    const opened = await open({
+      push: {
+        generate: () => ({ publicKey: "public-key", privateKey: "private-key" }),
+        deliver: async (device, body) => {
+          const payload = JSON.parse(body) as { title: string; body: string };
+          delivered.push({
+            body: payload.body,
+            title: payload.title,
+            endpoint: device.endpoint,
+          });
+        },
+      },
+    });
+    await registerDevice(opened.hub);
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "session"));
+
+    await prompt(wire, opened.session.id, 2);
+    await untilLogged(opened, (events) => events.some((event) => event.type === "permission"));
+    await untilTrue(() => delivered.length > 0);
+    await wire.until((frames) => frames.some((frame) => frame.type === "notify"));
+
+    expect(delivered[0]).toMatchObject({
+      endpoint: "https://push.example.com/phone",
+      title: basename(opened.iso.home),
+      body: "waiting for you",
+    });
+    const notify = wire.of("notify")[0];
+    expect(notify).toMatchObject({
+      id: opened.session.id,
+      title: basename(opened.iso.home),
+      body: "waiting for you",
+      tag: `session:${opened.session.id}`,
+    });
+    // The card's own words never leave the hub in a notification.
+    expect(JSON.stringify(notify)).not.toContain("dangerous");
+  }, 30_000);
+
+  it("stays quiet on the page and on push while a page is looking at the session", async () => {
+    const delivered: string[] = [];
+    const opened = await open({
+      push: {
+        generate: () => ({ publicKey: "public-key", privateKey: "private-key" }),
+        deliver: async (_device, body) => {
+          delivered.push(body);
+        },
+      },
+    });
+    await registerDevice(opened.hub);
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "visibility", visible: true, focused: true },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    await prompt(wire, opened.session.id, 3);
+    await untilEvent(wire, (event) => event.type === "permission");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(wire.of("notify")).toEqual([]);
+    expect(delivered).toEqual([]);
+  }, 30_000);
+
+  it("pushes a card to a locked phone whose page is still connected but hidden", async () => {
+    const delivered: string[] = [];
+    const opened = await open({
+      push: {
+        generate: () => ({ publicKey: "public-key", privateKey: "private-key" }),
+        deliver: async (_device, body) => {
+          delivered.push(body);
+        },
+      },
+    });
+    await registerDevice(opened.hub);
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "visibility", visible: false, focused: false },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+
+    await prompt(wire, opened.session.id, 3);
+    await untilEvent(wire, (event) => event.type === "permission");
+    await untilTrue(() => delivered.length > 0);
+    expect(JSON.parse(delivered[0] ?? "{}")).toMatchObject({ body: "waiting for you" });
+  }, 30_000);
+
+  it("tells the operator when the idle sweep closes a session", async () => {
+    const delivered: { body: string; title: string }[] = [];
+    const opened = await open({
+      spawn: false,
+      idleCloseMinutes: 1,
+      push: {
+        generate: () => ({ publicKey: "public-key", privateKey: "private-key" }),
+        deliver: async (_device, body) => {
+          delivered.push(JSON.parse(body) as { body: string; title: string });
+        },
+      },
+    });
+    await registerDevice(opened.hub);
+    opened.db
+      .prepare("update session set status = 'idle', last_activity = 0 where id = ?")
+      .run(opened.session.id);
+
+    const stopped = await opened.hub.sweepIdle(Date.now());
+    expect(stopped).toEqual([opened.session.id]);
+    await untilTrue(() => delivered.length > 0);
+    expect(delivered[0]).toMatchObject({
+      title: basename(opened.iso.home),
+      body: "closed after inactivity",
+    });
+  }, 30_000);
+
+  it("registers and removes push devices behind the hub's token", async () => {
+    const opened = await open({ spawn: false });
+    const unauthorised = await fetch(`${opened.hub.url}/api/push`);
+    expect(unauthorised.status).toBe(401);
+
+    const headers = { authorization: `Bearer ${opened.hub.token}` };
+    const info = (await (await fetch(`${opened.hub.url}/api/push`, { headers })).json()) as {
+      enabled: boolean;
+      publicKey: string;
+      devices: unknown[];
+    };
+    expect(info.enabled).toBe(true);
+    expect(info.publicKey.length).toBeGreaterThan(0);
+    expect(info.devices).toEqual([]);
+
+    const bad = await fetch(`${opened.hub.url}/api/push/subscribe`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ subscription: { endpoint: "http://insecure.example/x" } }),
+    });
+    expect(bad.status).toBe(400);
+
+    await registerDevice(opened.hub, "https://push.example.com/one", "pixel");
+    const listed = (await (await fetch(`${opened.hub.url}/api/push`, { headers })).json()) as {
+      devices: { label: string; addedAt: number }[];
+    };
+    expect(listed.devices).toEqual([{ label: "pixel", addedAt: expect.any(Number) }]);
+    expect(JSON.stringify(listed)).not.toContain("https://push.example.com");
+
+    const removed = (await (
+      await fetch(`${opened.hub.url}/api/push/unsubscribe`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ endpoint: "https://push.example.com/one" }),
+      })
+    ).json()) as { ok: boolean; devices: unknown[] };
+    expect(removed.ok).toBe(true);
+    expect(removed.devices).toEqual([]);
   }, 30_000);
 });

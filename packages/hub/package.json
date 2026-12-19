@@ -15,11 +15,13 @@
     "@stigmergy-dev/harness-pty": "workspace:*",
     "@stigmergy-dev/hostd": "workspace:*",
     "@stigmergy-dev/protocol": "workspace:*",
+    "web-push": "^4.0.0",
     "ws": "^8.23.2"
   },
   "devDependencies": {
     "@stigmergy-dev/testing": "workspace:*",
     "@types/node": "^26.6.12",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "vitest": "5.1.2"
   }

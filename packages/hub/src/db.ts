@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -138,6 +138,18 @@ const MIGRATIONS: readonly (readonly string[])[] = [
        subject text not null,
        created_at integer not null,
        expires_at integer not null
+     ) strict`,
+  ],
+  [
+    // Browsers that asked to be told when a session needs the operator. An endpoint is a capability
+    // to send to that device, so the row keeps it on the hub and the client is only ever told which
+    // labels are registered.
+    `create table push_device (
+       endpoint text primary key,
+       p256dh text not null,
+       auth text not null,
+       label text,
+       added_at integer not null
      ) strict`,
   ],
 ];

@@ -118,6 +118,29 @@ describe("a request in flight when the hub goes away", () => {
     expect(client.problem).toBe("this page is not connected to the hub");
   });
 
+  it("hands a device notification frame to the page's handler", async () => {
+    const { client, socket } = await connected();
+    const seen: unknown[] = [];
+    client.onNotify = (payload) => seen.push(payload);
+    socket.answer({
+      type: "notify",
+      id: SESSION,
+      title: "my-project",
+      body: "waiting for you",
+      tag: `session:${SESSION}`,
+    });
+    expect(seen).toEqual([
+      {
+        type: "notify",
+        id: SESSION,
+        title: "my-project",
+        body: "waiting for you",
+        tag: `session:${SESSION}`,
+      },
+    ]);
+    expect(client.problem).toBeUndefined();
+  });
+
   it("does not confuse a hello refusal — which carries id 0 — with a request", async () => {
     const client = new HubClient();
     const opening = client.connect();
@@ -362,6 +385,23 @@ describe("tabs", () => {
       1,
     );
     expect(client.opened).toBe(SESSION);
+  });
+
+  it("tells the hub whether the opened session is visible and focused", async () => {
+    const { client, socket } = await connected();
+    tabHub(socket);
+    await client.open(SESSION);
+    const visibility = sent(socket, "command").find(
+      (message) => (message.command as { type?: string }).type === "visibility",
+    );
+    expect(visibility).toMatchObject({
+      sessionId: SESSION,
+      command: {
+        type: "visibility",
+        visible: document.visibilityState === "visible",
+        focused: document.hasFocus(),
+      },
+    });
   });
 
   it("keeps every tab that is opened", async () => {

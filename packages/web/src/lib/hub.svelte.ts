@@ -24,6 +24,7 @@ import {
   type StoredEvent,
 } from "@stigmergy-dev/protocol";
 import { SvelteMap } from "svelte/reactivity";
+import type { PushInfo } from "./notifications.ts";
 
 /** How many events one page asks for: a screenful or so, so a long transcript pages back. */
 export const PAGE_SIZE = 20;
@@ -63,6 +64,8 @@ export class HubClient {
   opened = $state<SessionId | undefined>(undefined);
   /** The sessions kept open as tabs, in the order they were opened. */
   tabs = $state<SessionId[]>([]);
+  /** Called when the hub sends a device notification about one of the sessions. */
+  onNotify?: (payload: Extract<HubFrame, { type: "notify" }>) => void;
 
   readonly #transcripts = new SvelteMap<SessionId, Transcript>();
   /**
@@ -78,6 +81,7 @@ export class HubClient {
   /** What each harness last reported, for the sheet that starts a session before one exists. */
   readonly #models = new SvelteMap<HarnessName, ModelInfo[]>();
   #socket: WebSocket | undefined;
+  #tokenValue: string | undefined;
   #ids = 0;
   /** Counts `open` calls, so an earlier call that was waiting on a page does not follow later. */
   #opens = 0;
@@ -143,6 +147,7 @@ export class HubClient {
    * in a link lives on in the address bar, the browser's history and every proxy in front of the hub.
    */
   async #token(): Promise<string> {
+    if (this.#tokenValue !== undefined) return this.#tokenValue;
     const response = await fetch("/token");
     if (response.status === 204) return "";
     if (response.status === 401) {
@@ -155,7 +160,51 @@ export class HubClient {
     if (!response.ok) {
       throw new Error(`the hub answered ${response.status} instead of its token`);
     }
-    return (await response.text()).trim();
+    this.#tokenValue = (await response.text()).trim();
+    return this.#tokenValue;
+  }
+
+  /** An authenticated request to one of the hub's own HTTP routes. */
+  async #api(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = await this.#token();
+    return fetch(path, {
+      ...init,
+      headers: {
+        ...(token === "" ? {} : { authorization: `Bearer ${token}` }),
+        ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+    });
+  }
+
+  /** The hub's push key and the devices registered for notifications. */
+  async pushInfo(): Promise<PushInfo | undefined> {
+    try {
+      const response = await this.#api("/api/push");
+      if (!response.ok) return undefined;
+      return (await response.json()) as PushInfo;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async registerPush(subscription: unknown, label: string): Promise<void> {
+    const response = await this.#api("/api/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify({ subscription, label }),
+    });
+    if (!response.ok) {
+      throw new Error(`the hub refused the push subscription (${response.status})`);
+    }
+  }
+
+  async unregisterPush(endpoint: string): Promise<void> {
+    const response = await this.#api("/api/push/unsubscribe", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    });
+    if (!response.ok) {
+      throw new Error(`the hub refused to remove the push subscription (${response.status})`);
+    }
   }
 
   /** Read the hub's token, open its socket, and say hello. The snapshot follows as frames. */
@@ -231,6 +280,27 @@ export class HubClient {
       after: transcript.last,
     }));
     if (followed.type === "error") this.problem = failed(followed);
+    else await this.syncVisibility();
+  }
+
+  /**
+   * Tell the hub whether the session on screen is visible and focused, so it keeps notifications
+   * quiet while the operator is looking. Called when the page changes and when the session opens.
+   */
+  async syncVisibility(): Promise<void> {
+    const sessionId = this.opened;
+    if (sessionId === undefined || typeof document === "undefined") return;
+    if (this.#socket === undefined || this.#socket.readyState !== WebSocket.OPEN) return;
+    await this.#request((id) => ({
+      type: "command",
+      id,
+      sessionId,
+      command: {
+        type: "visibility",
+        visible: document.visibilityState === "visible",
+        focused: document.hasFocus(),
+      },
+    }));
   }
 
   /** Read a session's newest page once; another open waiting on it shares the same request. */
@@ -400,6 +470,10 @@ export class HubClient {
         });
         return;
       }
+      case "notify": {
+        this.onNotify?.(frame);
+        return;
+      }
       case "page":
       case "ok":
       case "spawned":
@@ -417,8 +491,7 @@ export class HubClient {
         return;
       }
       default:
-        // `notify` is about an event the transcript already shows: this build has nothing to do
-        // with a device notification, and pretending otherwise would put a toast over the log.
+        // A frame this build does not know: the transcript is unaffected and nothing is owed.
         return;
     }
   }
