@@ -57,6 +57,15 @@ import { DEFAULT_IDLE_CLOSE_MINUTES, type IdleCandidate, idleForClose } from "./
 import { inputParts } from "./input.ts";
 import { listModels, rememberModels } from "./models.ts";
 import {
+  type AuthResponse,
+  CALLBACK_PATH,
+  LOGIN_PATH,
+  LOGOUT_PATH,
+  Oidc,
+  type OidcSettings,
+  SignInError,
+} from "./oidc.ts";
+import {
   editQueued,
   enqueue,
   headOfQueue,
@@ -86,6 +95,8 @@ const WS_PATH = "/ws";
 
 /** Where a local page reads the token it has to present. */
 const TOKEN_PATH = "/token";
+/** The sign-in routes, answered only when sign-in is configured. */
+const AUTH_PATHS: ReadonlySet<string> = new Set([LOGIN_PATH, CALLBACK_PATH, LOGOUT_PATH]);
 /**
  * A session as a client sees it, from the row and the harness this hub carries. The title is the
  * directory's name until there is a name to show: a session's own name, activity and model are M2's,
@@ -197,6 +208,11 @@ export interface HubServerOptions {
   hostName: string;
   /** What a client must present in its `hello`. Generated when absent. */
   token?: string;
+  /**
+   * Sign-in through an OIDC provider, for browsers reaching the hub through a proxy or from another
+   * machine. Absent: only a page on this machine gets in, through `/token`.
+   */
+  oidc?: OidcSettings;
   /** The built web package. Absent: no static files, which is what a test wants. */
   webRoot?: string;
   /** The address to listen on. Loopback by default: nothing else is defensible (SECURITY.md). */
@@ -239,8 +255,12 @@ interface Connection {
   readonly cursor: Map<SessionId, number>;
   /** The ids it has been answered for. An id is the client's own, unique per connection. */
   readonly answered: Set<number>;
-  /** Set once its `hello` carried the token. */
+  /** Set once it said `hello` with the token, or on a signed-in socket. */
   welcomed: boolean;
+  /** The signed-in subject its upgrade request carried a session for, which stands in for the token. */
+  readonly subject: string | undefined;
+  /** The `Cookie` header that session came in, checked again on every message. */
+  readonly cookie: string | undefined;
 }
 
 export async function createHubServer(options: HubServerOptions): Promise<HubServer> {
@@ -260,6 +280,7 @@ class Hub implements HubServer {
   readonly #companions: Companions;
   readonly #hostName: string;
   readonly #webRoot: string | undefined;
+  readonly #oidc: Oidc | undefined;
   readonly #bind: string;
   readonly #port: number;
   readonly #wss: WebSocketServer;
@@ -325,6 +346,7 @@ class Hub implements HubServer {
     this.#port = options.port ?? 0;
     this.#idleCloseMinutes = options.idleCloseMinutes ?? DEFAULT_IDLE_CLOSE_MINUTES;
     this.token = options.token ?? randomBytes(32).toString("hex");
+    this.#oidc = options.oidc === undefined ? undefined : new Oidc(options.db, options.oidc);
     this.http = createServer((request, response) => this.#serve(request, response));
     this.#wss = new WebSocketServer({ noServer: true });
     this.http.on("upgrade", (request, socket, head) => this.#upgrade(request, socket, head));
@@ -443,6 +465,14 @@ class Hub implements HubServer {
       this.#serveToken(request, response);
       return;
     }
+    if (this.#oidc !== undefined && AUTH_PATHS.has(pathname)) {
+      this.#serveAuth(this.#oidc, pathname, request, response).catch(() => {
+        // The headers were refused or the socket went away mid-answer; nothing is left to tell.
+        if (!response.headersSent) respondText(response, 500, "sign-in failed\n");
+        else response.destroy();
+      });
+      return;
+    }
     if (this.#webRoot === undefined) {
       respondText(response, 404, "this hub serves no web build\n");
       return;
@@ -455,19 +485,28 @@ class Hub implements HubServer {
   }
 
   /**
-   * The token, for the page a browser just loaded. This is M1's whole authentication, and it is
-   * only defensible because the hub binds loopback: a browser on this machine has no other way to
-   * learn a secret the hub minted at start. OIDC — or an allowlist of devices trusted once — is
-   * what replaces it, and this endpoint goes with it, because reading the token over the same
-   * connection the app was served on is the part that cannot survive the hub being reachable.
+   * How the page a browser just loaded learns what to say hello with. Without sign-in, a loopback
+   * peer gets the token and anyone else is refused. With sign-in, nobody gets the token: a browser
+   * gets 204 when its session cookie is good (the cookie on the socket's upgrade stands in for the
+   * token) and 401, with the address to sign in at, when it is not. A loopback peer is not enough
+   * then, because a reverse proxy on this machine is one, and it can look local in every header.
    */
   #serveToken(request: IncomingMessage, response: ServerResponse): void {
     if (request.method !== "GET" && request.method !== "HEAD") {
       respondText(response, 405, "method not allowed\n");
       return;
     }
-    // The endpoint exists only because the hub binds loopback; enforcing that the reader is local
-    // is what keeps a hub deliberately bound elsewhere from handing a shell to whoever can reach it.
+    if (this.#oidc !== undefined) {
+      if (this.#oidc.subjectOf(request.headers.cookie) === undefined) {
+        // The login address is on the public origin, so the state cookie it sets is on the host
+        // the provider sends the browser back to, whatever host this page was opened at.
+        respondText(response, 401, `${this.#oidc.origin}${LOGIN_PATH}\n`);
+      } else {
+        response.writeHead(204, { "cache-control": "no-store" });
+        response.end();
+      }
+      return;
+    }
     if (!isLoopback(request.socket.remoteAddress)) {
       respondText(response, 403, "the token is for a loopback client only\n");
       return;
@@ -480,22 +519,71 @@ class Hub implements HubServer {
     response.end(request.method === "HEAD" ? undefined : this.token);
   }
 
+  /** The sign-in routes: start, come back from the provider, and sign out. */
+  async #serveAuth(
+    oidc: Oidc,
+    pathname: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    const url = new URL(request.url ?? "/", "http://hub");
+    let answer: AuthResponse;
+    try {
+      if (pathname === LOGOUT_PATH) {
+        if (request.method !== "POST") {
+          respondText(response, 405, "method not allowed\n");
+          return;
+        }
+        // A cookie is sent with a form posted from any site, so only the hub's own page may end
+        // the session.
+        if (request.headers.origin !== oidc.origin) {
+          respondText(response, 403, "sign out from the hub's own page\n");
+          return;
+        }
+        answer = oidc.logout(request.headers.cookie);
+      } else if (request.method !== "GET") {
+        respondText(response, 405, "method not allowed\n");
+        return;
+      } else if (pathname === LOGIN_PATH) {
+        answer = await oidc.login(url.searchParams.get("next"));
+      } else {
+        answer = await oidc.callback(url.searchParams, request.headers.cookie);
+      }
+    } catch (error) {
+      const status = error instanceof SignInError ? error.status : 502;
+      const message = error instanceof Error ? error.message : String(error);
+      respondText(response, status, `sign-in failed: ${message}\n`);
+      return;
+    }
+    response.writeHead(answer.status, answer.headers);
+    response.end(answer.body);
+  }
+
   #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     if (pathnameOf(request) !== WS_PATH) {
       socket.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
       return;
     }
-    this.#wss.handleUpgrade(request, socket, head, (ws) => this.#accept(ws));
+    // A browser opens a socket to any site with that site's cookies attached, so a session cookie
+    // only counts when the page that opened the socket is the hub's own.
+    const subject =
+      this.#oidc !== undefined && request.headers.origin === this.#oidc.origin
+        ? this.#oidc.subjectOf(request.headers.cookie)
+        : undefined;
+    const cookie = subject === undefined ? undefined : request.headers.cookie;
+    this.#wss.handleUpgrade(request, socket, head, (ws) => this.#accept(ws, subject, cookie));
   }
 
   // The client ----------------------------------------------------------------------------------
 
-  #accept(socket: WebSocket): void {
+  #accept(socket: WebSocket, subject: string | undefined, cookie: string | undefined): void {
     const connection: Connection = {
       socket,
       cursor: new Map(),
       answered: new Set(),
       welcomed: false,
+      subject,
+      cookie,
     };
     this.#connections.add(connection);
     socket.on("message", (data) => this.#receive(connection, data));
@@ -520,6 +608,15 @@ class Hub implements HubServer {
       // to invent the id it is answering.
       return;
     }
+    // A signed-in socket lasts only as long as its sign-in: signing out, expiring or leaving the
+    // allowlist closes it at its next message.
+    if (
+      connection.subject !== undefined &&
+      this.#oidc?.subjectOf(connection.cookie) === undefined
+    ) {
+      connection.socket.close();
+      return;
+    }
     if (!connection.welcomed) {
       this.#greet(connection, message);
       return;
@@ -529,7 +626,10 @@ class Hub implements HubServer {
 
   #greet(connection: Connection, message: unknown): void {
     const hello = fieldsOf(message);
-    if (hello.type === "hello" && this.#authorised(hello.token)) {
+    if (
+      hello.type === "hello" &&
+      (connection.subject !== undefined || this.#authorised(hello.token))
+    ) {
       connection.welcomed = true;
       // The snapshot ADR 0010 promises per attach: one `session` frame per row, and live changes
       // after that. Bounded like every read on the hub's one connection.

@@ -48,6 +48,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0041](0041-the-session-cost-lives-in-the-details-rail.md) | The session's running cost lives in the details rail, not on each usage row                  |
 | [0042](0042-the-pty-harness.md)                            | The pty harness: a companion owns the terminal, and its transcript is bytes                  |
 | [0043](0043-the-pty-harness-amended.md)                    | The pty harness, amended: every frame unlogged, the bytes kept, a terminal never idle-closed |
+| [0044](0044-sign-in-through-an-oidc-provider.md)           | Sign-in through an OIDC provider, and no token over HTTP once it is on                       |
 
 New records copy this shape:
 

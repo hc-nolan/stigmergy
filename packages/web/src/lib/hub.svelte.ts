@@ -136,13 +136,22 @@ export class HubClient {
   }
 
   /**
-   * The token a `hello` must present, from the loopback-only `/token` the hub answers for the page
-   * it just served (server.ts). It is never taken from the page's URL: a token in a link lives on
-   * in the address bar, the browser's history and every proxy in front of the hub. A hub reached
-   * over the network has no way to learn it — that waits for the M3 allowlist.
+   * The token a `hello` must present, from the hub's `/token`. Without sign-in, a page on the hub's
+   * machine gets the token itself. With sign-in, a signed-in browser gets 204 and says hello with no
+   * token, because its session cookie went with the socket's upgrade; one that is not signed in gets
+   * 401 and is sent to sign in, coming back to this page after. The token is never taken from the page's URL: a token
+   * in a link lives on in the address bar, the browser's history and every proxy in front of the hub.
    */
   async #token(): Promise<string> {
     const response = await fetch("/token");
+    if (response.status === 204) return "";
+    if (response.status === 401) {
+      // The hub names where to sign in, which may be another host than this page's.
+      const login = (await response.text()).trim() || "/auth/login";
+      const next = `${location.pathname}${location.search}`;
+      location.assign(`${login}?next=${encodeURIComponent(next)}`);
+      throw new Error("Signing in…");
+    }
     if (!response.ok) {
       throw new Error(`the hub answered ${response.status} instead of its token`);
     }
