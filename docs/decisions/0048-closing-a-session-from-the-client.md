@@ -27,7 +27,8 @@ frames are not committed, then the relay is stopped, the row's status becomes `e
 the session closed from the client and, when a message was queued, that the queue is still waiting.
 The transcript, queue, pending cards and session row otherwise stay as they were (G1, G3). A
 session that is already `exited`, or a second close while one is stopping the process, answers `ok`
-without another notice.
+without another notice. If `relay.stop` fails for any reason other than the relay already being
+gone, the command answers an error and the row stays as it was so the operator can retry.
 
 **The client puts a Close button on each session card that has not exited.** When the session has a
 turn in flight or is a terminal, the page asks for confirmation before sending the command. The

@@ -1173,6 +1173,31 @@ describe("closing a session from the client", () => {
     );
   }, 30_000);
 
+  it("leaves the session active when the host cannot stop the relay", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    const before = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+
+    // The host link is gone, so relay.stop fails while the agent is still alive.
+    opened.client.close();
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "close" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 3));
+
+    expect(wire.of("error").find((frame) => frame.id === 3)?.error.code).toBe("failed");
+    expect(getSession(opened.db, opened.session.id)?.status).not.toBe("exited");
+    expect(opened.hub.drivers.has(opened.session.id)).toBe(true);
+    expect(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events).toEqual(
+      before,
+    );
+  }, 30_000);
+
   it("leaves an already closed session alone", async () => {
     const opened = await open({ spawn: false });
     const wire = await following(opened.hub, opened.session.id);

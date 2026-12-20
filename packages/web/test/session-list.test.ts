@@ -1,7 +1,7 @@
 import type { HarnessInfo, ModelInfo, SessionInfo } from "@stigmergy-dev/protocol";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SpawnOptions } from "../src/lib/hub.svelte.ts";
+import type { HubClient, SpawnOptions } from "../src/lib/hub.svelte.ts";
 import SessionList from "../src/lib/SessionList.svelte";
 
 // The new-session sheet, mounted: a session is started here before one exists to ask, so the model
@@ -253,5 +253,39 @@ describe("closing a session from its card", () => {
   it("offers no close control on a session that already exited", () => {
     list([listed({ status: "exited" })]);
     expect(screen.queryByTestId("close-session")).toBeNull();
+  });
+});
+
+describe("hub errors in the list", () => {
+  it("shows the problem there only when no session pane is open", () => {
+    const hub = { problem: "the hub refused it" } as unknown as HubClient;
+    render(SessionList, {
+      props: {
+        hub,
+        sessions: [listed()],
+        opened: undefined,
+        onopen: () => {},
+        onclose: () => {},
+        harnesses: HARNESSES,
+        onspawn: async () => {},
+        onmodels: async () => MODELS,
+      },
+    });
+    expect(screen.getByTestId("list-problem").textContent).toBe("the hub refused it");
+
+    cleanup();
+    render(SessionList, {
+      props: {
+        hub,
+        sessions: [listed()],
+        opened: listed().id,
+        onopen: () => {},
+        onclose: () => {},
+        harnesses: HARNESSES,
+        onspawn: async () => {},
+        onmodels: async () => MODELS,
+      },
+    });
+    expect(screen.queryByTestId("list-problem")).toBeNull();
   });
 });

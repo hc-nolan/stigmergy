@@ -1232,23 +1232,40 @@ class Hub implements HubServer {
           companion = await this.#companions.ensure(harness);
         }
       }
-      const driver = startDriver({
-        db: this.#db,
-        log: this.#log,
-        relay: this.#host,
-        registry: this.#registry,
-        session,
-        onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
-      });
-      this.#drivers.set(session.id, driver);
+      if (getSession(this.#db, session.id)?.status === "exited") {
+        // The session was closed while its relay was starting: stop the relay just created and do
+        // not attach a driver to an exited row.
+        try {
+          await this.#host.request("relay.stop", { sessionId: session.id }).result;
+        } catch {
+          // The relay is already gone, or the host refused while the row stays as close left it.
+        }
+        this.#send(connection, { type: "spawned", id, sessionId: session.id });
+        return;
+      }
+      this.#drivers.set(session.id, this.#startDriver(session));
       // The session is new to every client, not just the one that asked: broadcast the row whole.
       this.#broadcastSessionToAll(session.id);
       this.#send(connection, { type: "spawned", id, sessionId: session.id });
     } catch (error) {
-      setSessionStatus(this.#db, session.id, "error");
-      this.#broadcastSessionToAll(session.id);
+      if (getSession(this.#db, session.id)?.status !== "exited") {
+        setSessionStatus(this.#db, session.id, "error");
+        this.#broadcastSessionToAll(session.id);
+      }
       this.#send(connection, errorFrame(id, "failed", describe(error)));
     }
+  }
+
+  /** Start a driver for one row, wired to this hub's fanout. */
+  #startDriver(session: SessionRecord): Driver {
+    return startDriver({
+      db: this.#db,
+      log: this.#log,
+      relay: this.#host,
+      registry: this.#registry,
+      session,
+      onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
+    });
   }
 
   #events(connection: Connection, id: number, fields: Record<string, unknown>): void {
@@ -1997,40 +2014,55 @@ class Hub implements HubServer {
    * harness, and an already exited session is already closed.
    */
   async #close(connection: Connection, id: number, session: SessionRecord): Promise<void> {
-    if (session.status === "exited" || this.#closingSessions.has(session.id)) {
+    if (session.status === "exited") {
       this.#send(connection, { type: "ok", id });
       return;
     }
-    this.#closingSessions.add(session.id);
-    try {
-      await this.#stopAgent(session, "closed from the client");
-      await this.#drain(session.id);
-    } finally {
-      this.#closingSessions.delete(session.id);
-    }
+    const stopped = await this.#stopAgent(session, "closed from the client");
+    if (stopped) await this.#drain(session.id);
     this.#send(connection, { type: "ok", id });
   }
 
   /**
    * Stop the relay of one session and record why: the driver first so the exit frames are not
    * committed, then the process, then the row and one notice. The transcript, queue and open cards
-   * are left as they were.
+   * are left as they were. Returns false when another stop is already doing this or the row is
+   * already exited.
    */
-  async #stopAgent(session: SessionRecord, notice: string): Promise<void> {
-    await this.#drivers.get(session.id)?.stop();
-    this.#drivers.delete(session.id);
-    try {
-      await this.#host.request("relay.stop", { sessionId: session.id }).result;
-    } catch {
-      // The relay is already gone, which is the state this was reaching for.
+  async #stopAgent(session: SessionRecord, notice: string): Promise<boolean> {
+    const current = getSession(this.#db, session.id);
+    if (
+      current === undefined ||
+      current.status === "exited" ||
+      this.#closingSessions.has(session.id)
+    ) {
+      return false;
     }
-    setSessionStatus(this.#db, session.id, "exited");
-    this.#activity.delete(session.id);
-    this.#turnStarted.delete(session.id);
-    this.#clearActivityTimer(session.id);
-    this.#host.sessionEnded?.(session.id);
-    this.#append(session.id, { type: "notice", level: "info", message: notice });
-    this.#broadcastSessionToAll(session.id);
+    this.#closingSessions.add(session.id);
+    try {
+      const driver = this.#drivers.get(session.id);
+      await driver?.stop();
+      try {
+        await this.#host.request("relay.stop", { sessionId: session.id }).result;
+      } catch (error) {
+        if (!isNotFound(error)) {
+          // The agent may still be running, so put a driver back on the row left as it was.
+          if (driver !== undefined) this.#drivers.set(session.id, this.#startDriver(current));
+          throw error;
+        }
+      }
+      this.#drivers.delete(session.id);
+      setSessionStatus(this.#db, session.id, "exited");
+      this.#activity.delete(session.id);
+      this.#turnStarted.delete(session.id);
+      this.#clearActivityTimer(session.id);
+      this.#host.sessionEnded?.(session.id);
+      this.#append(session.id, { type: "notice", level: "info", message: notice });
+      this.#broadcastSessionToAll(session.id);
+      return true;
+    } finally {
+      this.#closingSessions.delete(session.id);
+    }
   }
 
   // The cards ------------------------------------------------------------------------------------
@@ -2114,10 +2146,17 @@ class Hub implements HubServer {
         terminal: this.#registry.get(session.harness)?.capabilities.includes("terminal") === true,
       };
       if (!idleForClose(candidate, now, windowMs)) continue;
-      await this.#stopAgent(
-        session,
-        `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
-      );
+      let closed: boolean;
+      try {
+        closed = await this.#stopAgent(
+          session,
+          `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
+        );
+      } catch {
+        // The host could not stop the relay, so the session stays as it was for the next sweep.
+        continue;
+      }
+      if (!closed) continue;
       this.#notify(session.id, {
         id: session.id,
         title: basename(session.cwd),

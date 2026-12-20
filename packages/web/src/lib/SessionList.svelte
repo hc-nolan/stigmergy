@@ -76,7 +76,7 @@ $effect(() => {
 });
 
 /** Close a session, asking first when a turn is in flight or the session is a terminal. */
-async function closeSession(session: SessionInfo): Promise<void> {
+function closeSession(session: SessionInfo): void {
   const terminal = drives(session.capabilities, "terminal");
   if (
     (session.busy || terminal) &&
@@ -88,7 +88,7 @@ async function closeSession(session: SessionInfo): Promise<void> {
   ) {
     return;
   }
-  await onclose(session.id);
+  onclose(session.id);
 }
 
 async function submit(): Promise<void> {
@@ -128,7 +128,7 @@ async function submit(): Promise<void> {
     </button>
   </header>
 
-  {#if hub?.problem !== undefined}
+  {#if hub?.problem !== undefined && opened === undefined}
     <p class="problem list-problem" data-testid="list-problem">{hub.problem}</p>
   {/if}
 
@@ -235,7 +235,7 @@ async function submit(): Promise<void> {
             class="close"
             data-testid="close-session"
             aria-label="Close agent for {session.title}"
-            onclick={() => void closeSession(session)}
+            onclick={() => closeSession(session)}
           >Close</button>
         {/if}
       </li>
