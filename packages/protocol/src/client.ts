@@ -26,6 +26,11 @@ export type ClientCommand =
    */
   | { type: "queueSteer"; id: string }
   | { type: "abort" }
+  /**
+   * Stop the session's agent. Hub-owned, so every session takes it; the row and transcript stay and
+   * the status becomes `exited` with one notice saying why.
+   */
+  | { type: "close" }
   | { type: "permission"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   /** Answer a `question` event: every question, or `cancel` to decline it. */
   | { type: "answer"; id: string; answers?: QuestionAnswer[]; cancel?: boolean }

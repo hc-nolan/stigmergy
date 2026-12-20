@@ -21,6 +21,7 @@ let {
   sessions,
   opened,
   onopen,
+  onclose,
   harnesses,
   onspawn,
   onmodels,
@@ -29,6 +30,8 @@ let {
   sessions: SessionInfo[];
   opened: SessionId | undefined;
   onopen: (sessionId: SessionId) => void;
+  /** Stop the session's agent; its card and transcript stay in the list. */
+  onclose: (sessionId: SessionId) => void;
   harnesses: HarnessInfo[];
   onspawn: (harness: HarnessName, cwd: string, options?: SpawnOptions) => Promise<void>;
   /** The models a harness last reported, for the sheet that opens before a session exists. */
@@ -72,6 +75,22 @@ $effect(() => {
   );
 });
 
+/** Close a session, asking first when a turn is in flight or the session is a terminal. */
+function closeSession(session: SessionInfo): void {
+  const terminal = drives(session.capabilities, "terminal");
+  if (
+    (session.busy || terminal) &&
+    !window.confirm(
+      terminal
+        ? `Close ${session.title}? Its shell and running processes will be lost.`
+        : `Close ${session.title}? The turn in progress will stop.`,
+    )
+  ) {
+    return;
+  }
+  onclose(session.id);
+}
+
 async function submit(): Promise<void> {
   if (harness === "" || cwd === "") return;
   problem = undefined;
@@ -108,6 +127,10 @@ async function submit(): Promise<void> {
       New session
     </button>
   </header>
+
+  {#if hub?.problem !== undefined && opened === undefined}
+    <p class="problem list-problem" data-testid="list-problem">{hub.problem}</p>
+  {/if}
 
   {#if showForm}
     <form
@@ -189,7 +212,7 @@ async function submit(): Promise<void> {
   {/if}
   <ul>
     {#each sessions as session (session.id)}
-      <li>
+      <li class="card">
         <button
           type="button"
           class="row"
@@ -206,6 +229,15 @@ async function submit(): Promise<void> {
           <span class="meta">{session.host} · {session.harness}</span>
           <span class="hint">{hint(session)}</span>
         </button>
+        {#if session.status !== "exited"}
+          <button
+            type="button"
+            class="close"
+            data-testid="close-session"
+            aria-label="Close agent for {session.title}"
+            onclick={() => closeSession(session)}
+          >Close</button>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -285,6 +317,10 @@ async function submit(): Promise<void> {
     overflow-wrap: anywhere;
   }
 
+  .list-problem {
+    padding: 0 1rem;
+  }
+
   .default {
     margin: 0;
     font-size: 0.75rem;
@@ -300,10 +336,18 @@ async function submit(): Promise<void> {
     gap: 0.35rem;
   }
 
+  .card {
+    display: flex;
+    align-items: stretch;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
   .row {
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
+    flex: 1 1 auto;
     width: 100%;
     min-width: 0;
     text-align: left;
@@ -313,6 +357,12 @@ async function submit(): Promise<void> {
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 0.5rem 0.65rem;
+  }
+
+  .close {
+    flex: 0 0 auto;
+    font-size: 0.75rem;
+    padding: 0.3rem 0.5rem;
   }
 
   .row.opened {
