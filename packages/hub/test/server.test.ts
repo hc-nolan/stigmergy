@@ -296,8 +296,13 @@ async function following(hub: HubServer, sessionId: SessionId, after = 0): Promi
 }
 
 /** One prompt, answered `ok` once the hub has written the frame to the agent. */
-async function prompt(wire: Wire, sessionId: SessionId, id: number): Promise<void> {
-  wire.send({ type: "command", id, sessionId, command: { type: "prompt", text: "Hello world" } });
+async function prompt(
+  wire: Wire,
+  sessionId: SessionId,
+  id: number,
+  text = "Hello world",
+): Promise<void> {
+  wire.send({ type: "command", id, sessionId, command: { type: "prompt", text } });
   await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === id));
 }
 
@@ -676,6 +681,119 @@ describe("the session frames", () => {
     const running = wire.of("session").find((frame) => frame.session.status === "running");
     expect(running?.session.busy).toBe(true);
     expect(getSession(opened.db, opened.session.id)?.status).toBe("idle");
+  }, 30_000);
+
+  it("never calls a turn without a thinking block thinking", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    // Turn reasoning off first: a turn with reasoning off is not thinking.
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "options" && frame.thinkingLevels.length > 0),
+    );
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "thinking", level: "off" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.thinkingLevel === "off"),
+    );
+    await prompt(wire, opened.session.id, 3);
+    await untilEvent(wire, (event) => event.type === "permission");
+
+    const activities = wire
+      .of("session")
+      .map((frame) => frame.session.activity)
+      .filter((activity) => activity !== undefined);
+    expect(activities.some((activity) => activity.kind === "thinking")).toBe(false);
+    expect(activities.at(-1)).toEqual({
+      kind: "permission",
+      label: "needs approval · Allow dangerous command?",
+    });
+
+    // Approving brings the command's hint back while it runs, then the settle clears it.
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.status === "idle"),
+    );
+    const labels = wire
+      .of("session")
+      .map((frame) => frame.session.activity?.label)
+      .filter((label): label is string => label !== undefined);
+    expect(labels).toEqual([
+      "writing",
+      "bash · ls",
+      "needs approval · Allow dangerous command?",
+      "bash · ls",
+    ]);
+  }, 30_000);
+
+  it("clears a timed-out card's hint without waiting for another event", async () => {
+    const opened = await open({ spawn: false });
+    const now = Date.now();
+    opened.log.append(opened.session.id, { type: "status", status: "running", since: now }, now);
+    opened.log.append(
+      opened.session.id,
+      { type: "thinking", messageId: "m1", text: "weighing " },
+      now + 1,
+    );
+    opened.log.append(
+      opened.session.id,
+      {
+        type: "permission",
+        id: "p1",
+        kind: "confirm",
+        title: "Run a command",
+        timeoutMs: 150,
+      },
+      now + 2,
+    );
+    opened.db.prepare("update session set status = 'running' where id = ?").run(opened.session.id);
+
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.activity?.kind === "permission",
+      ),
+    );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.activity?.kind === "thinking",
+      ),
+    );
+  }, 30_000);
+
+  it("shows thinking while a turn streams a thinking block, and clears it when the turn ends", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2, "ponder hello");
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.activity?.kind === "thinking",
+      ),
+    );
+    await untilEvent(wire, (event) => event.type === "permission");
+    expect(wire.of("session").some((frame) => frame.session.activity?.label === "thinking")).toBe(
+      true,
+    );
+
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.status === "idle"),
+    );
+    expect(wire.of("session").at(-1)?.session.activity).toBe(undefined);
   }, 30_000);
 });
 
