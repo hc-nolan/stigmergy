@@ -262,9 +262,10 @@ describe("the fake relay's raw log", () => {
     );
     expect(chunks.at(-1)?.record).toMatchObject({ exit: { code: 3, signal: null } });
     expect(hasOut("bye")(chunks)).toBe(true);
-    const [info] = await client.call("relay.list", {});
+    const info = host.relay(sessionId)?.info();
     expect(info).toMatchObject({ sessionId, exit: { code: 3, signal: null } });
     expect(info).not.toHaveProperty("agentPid");
+    expect(await client.call("relay.list", {})).toEqual([]);
     await expect(client.call("relay.input", { sessionId, frame: "{}" })).rejects.toMatchObject({
       code: "not-found",
     });

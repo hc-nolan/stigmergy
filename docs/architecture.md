@@ -51,7 +51,9 @@ when the relay, hostd or a harness's host companion changes, and installing that
 Small, boring and versioned. Slots and recipes build on these; they never add operations. If a
 harness, forge, tracker or recipe wants a new host operation, the design is wrong — raise it.
 
-- `relay.spawn {sessionId, argv, env, cwd}` · `relay.list` · `relay.stop {id}` · `relay.input {id, frame}`
+- `relay.spawn {sessionId, argv, env, cwd}` · `relay.list` · `relay.stop {id}` · `relay.delete {id}` · `relay.input {id, frame}`
+  `relay.delete` removes a stopped session's raw log and relay log plus stale descriptor and socket
+  files; it refuses while a relay is alive and treats missing files as success (ADR 0049).
 - `relay.read {id, after: offset} → stream of raw records + offsets`, following live once caught up.
   A record is one line of the raw log (§6): a frame in either direction, or the agent's exit.
 - `fs.read`, `fs.list`, `fs.watch` (any absolute path; a host with `exec` is a shell, so
@@ -111,7 +113,8 @@ event_fts (FTS5 over the text of message/delta-coalesced/tool args+results/notic
 
 - **`event` is the transcript, and it is never trimmed.** No in-memory ring, no history fill, no
   re-fetch from the agent. A client pages older events on scroll instead of receiving thousands at
-  attach.
+  attach. The one route that removes a whole session's transcript is an explicit operator `delete`,
+  which removes the row, events, search entries, queue and host raw log (ADR 0049).
 - Streaming deltas are kept for live followers and **coalesced into their final `message` when that
   message ends** for storage and search — not at turn end, because a turn with a tool call in it
   finishes several messages (ADR 0024). The deltas go in the same transaction as the message that
@@ -354,7 +357,8 @@ successful feedback, with a hard cap of a few hundred tokens.
 
 - `procedure_record` / `finding_record`. The hub fills in `FROM_SESSION` itself, so an agent cannot
   get provenance wrong. Both tools search for similar memories first and return near-duplicates, so
-  the agent can extend or supersede instead of adding a copy.
+  the agent can extend or supersede instead of adding a copy. Deleting a session removes its
+  `FROM_SESSION` edges; the procedures and findings themselves survive (ADR 0049).
 - `memory_feedback {id, outcome: worked | failed | outdated, note?}`. Usage and outcomes drive L0
   ranking; `outdated` or repeated `failed` mark a memory stale or superseded. Memories are never
   edited in place: a fix is a new node that `SUPERSEDES` the old one.

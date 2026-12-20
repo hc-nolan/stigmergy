@@ -1,4 +1,4 @@
-// The daemon's operations: the eleven in §3.2 and nothing else.
+// The daemon's operations: the twelve in §3.2 and nothing else.
 //
 // It keeps no state worth losing. Relays are separate processes that write their descriptors
 // before they serve, so `relay.list` is a directory read plus a dial, and a hostd restart hands
@@ -103,6 +103,8 @@ export class Hostd {
         return this.#list();
       case "relay.stop":
         return this.#withRelay(params, (relay) => relay.stop().then((stopped) => ({ stopped })));
+      case "relay.delete":
+        return this.#delete(params);
       case "relay.input": {
         // Every field goes on to the relay: a dropped `more` would hand the agent each part of a
         // long prompt as a line of its own.
@@ -241,6 +243,30 @@ export class Hostd {
     const relay = await RelayClient.connect(paths.socket);
     this.#relays.set(sessionId, relay);
     return relay.info();
+  }
+
+  /** Delete a session's files once its relay is gone. Missing files are already deleted. */
+  async #delete(params: Record<string, unknown>): Promise<{ deleted: boolean }> {
+    const sessionId = params.sessionId;
+    if (!isSessionId(sessionId)) throw badParams("sessionId must be a session id");
+    const paths = relayPathsIn(this.#options.relaysDir, sessionId);
+    const existing = readDescriptor(paths.descriptor, paths.dir);
+    const cached = this.#relays.get(sessionId);
+    if (
+      (existing !== undefined && isAlive(existing.pid)) ||
+      (cached !== undefined && !cached.closed)
+    ) {
+      throw new HostdFailure("failed", `${sessionId} still has a relay; stop it before deleting`);
+    }
+    cached?.close();
+    this.#relays.delete(sessionId);
+    let deleted = false;
+    for (const path of [paths.rawLog, paths.log, paths.descriptor, paths.socket]) {
+      if (!existsSync(path)) continue;
+      rmSync(path, { force: true });
+      deleted = true;
+    }
+    return { deleted };
   }
 
   /** Every live relay: descriptors on disk, dialled. A stale descriptor is removed as it is found. */

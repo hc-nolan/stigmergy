@@ -174,6 +174,12 @@ export interface HostdOps {
   "relay.list": { params: Record<string, never>; result: RelayInfo[] };
   "relay.stop": { params: { sessionId: SessionId }; result: { stopped: boolean } };
   /**
+   * Delete everything hostd keeps for a session: its raw log and relay log, and any stale
+   * descriptor or socket. A live relay is refused so nothing appends to an unlinked file; already
+   * missing files are a success, which makes deleting after a lost response safe to retry.
+   */
+  "relay.delete": { params: { sessionId: SessionId }; result: { deleted: boolean } };
+  /**
    * Write one frame to the agent. A frame longer than `MAX_RECORD_BYTES` (a prompt with images)
    * is sent as parts, every part but the last marked `more`, all with the same encoding. Each
    * part is logged as an `in` record as it arrives; after the last one the relay writes the
@@ -257,6 +263,7 @@ export const HOSTD_OPS = [
   "relay.spawn",
   "relay.list",
   "relay.stop",
+  "relay.delete",
   "relay.input",
   "relay.read",
   "fs.read",

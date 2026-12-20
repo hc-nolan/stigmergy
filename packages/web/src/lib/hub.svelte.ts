@@ -574,6 +574,10 @@ export class HubClient {
         this.#upsert(frame.session);
         return;
       }
+      case "removed": {
+        this.#remove(frame.sessionId);
+        return;
+      }
       case "event": {
         this.#place(frame.sessionId, frame.event);
         return;
@@ -631,6 +635,23 @@ export class HubClient {
         void this.#readFromStartAfterAll(session.id, transcript);
       }
     }
+  }
+
+  /** Drop a deleted session from the list, its tab and everything this client cached for it. */
+  #remove(sessionId: SessionId): void {
+    this.sessions = this.sessions.filter((held) => held.id !== sessionId);
+    this.tabs = this.tabs.filter((held) => held !== sessionId);
+    this.#transcripts.delete(sessionId);
+    this.#queues.delete(sessionId);
+    this.#options.delete(sessionId);
+    this.#reading.delete(sessionId);
+    this.#readingAll.delete(sessionId);
+    this.#replaying.delete(sessionId);
+    this.#follows.delete(sessionId);
+    if (this.opened !== sessionId) return;
+    this.opened = undefined;
+    const next = this.tabs.at(-1);
+    if (next !== undefined) void this.open(next);
   }
 
   /** One live event, placed against the newest `seq` this client has applied. */

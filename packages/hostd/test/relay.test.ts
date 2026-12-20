@@ -109,14 +109,16 @@ function exited(child: ChildProcess): Promise<number | null> {
 }
 
 /** Attach the way hostd does: once the descriptor exists, which means the socket is listening. */
-async function attach(relay: Running): Promise<RelayClient> {
+async function attach(relay: Running, versions?: number[]): Promise<RelayClient> {
   await waitFor(
     () => existsSync(relay.paths.socket) && existsSync(relay.paths.descriptor),
     "a descriptor",
     3000,
     () => `\nrelay stderr:\n${relay.stderr}\nexit=${relay.child.exitCode}`,
   );
-  return RelayClient.connect(relay.paths.socket);
+  return versions === undefined
+    ? RelayClient.connect(relay.paths.socket)
+    : RelayClient.connect(relay.paths.socket, versions);
 }
 
 interface Collected {
@@ -398,7 +400,7 @@ describe("the relay", () => {
   it("refuses unlogged and split input on a protocol 1 relay", async () => {
     isolation = useIsolation();
     const relay = start({}, ["pi"], 1);
-    const client = await attach(relay);
+    const client = await attach(relay, [1]);
     expect(client.protocolVersion).toBe(1);
     await expect(client.input("x", undefined, undefined, true)).rejects.toMatchObject({
       code: "unsupported-version",
