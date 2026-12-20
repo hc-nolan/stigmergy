@@ -9,7 +9,7 @@ import Inspector from "./Inspector.svelte";
 import Options from "./Options.svelte";
 import Queue from "./Queue.svelte";
 import Reported from "./Reported.svelte";
-import { buildRows, latestUsage } from "./rows.ts";
+import { buildRows, latestContext } from "./rows.ts";
 import { sessionCommands } from "./session-commands.ts";
 import TerminalPane from "./TerminalPane.svelte";
 import Transcript from "./Transcript.svelte";
@@ -30,7 +30,7 @@ const isTerminal = $derived(session !== undefined && drives(session.capabilities
 const ended = $derived(session?.status === "exited" || session?.status === "error");
 // A terminal transcript grows without bound and has no chat rows to fold on every chunk.
 const rows = $derived(isTerminal ? [] : buildRows(transcript.events));
-const usage = $derived(latestUsage(rows));
+const context = $derived(latestContext(rows));
 
 const commands = $derived(sessionCommands(hub, sessionId));
 
@@ -135,7 +135,7 @@ let details = $state(false);
         <h3>Details</h3>
         <button type="button" onclick={() => (details = false)}>Close</button>
       </div>
-      <Inspector {session} {queued} {usage} />
+      <Inspector {session} {queued} {context} />
     </aside>
   </div>
 {:else}

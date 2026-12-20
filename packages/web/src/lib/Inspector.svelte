@@ -1,18 +1,21 @@
 <script lang="ts">
 // The session's facts beside its transcript: where it runs, what it runs, and what is waiting on
-// it. Every line is a field of the session row or the queue the hub sends, or the newest usage the
-// agent reported, read as it came; a field nobody reported is left out rather than guessed. Nothing
-// here looks at the harness's name to decide what to show, so a harness this client has never heard
-// of gets the same rail.
-import type { QueuedMessage, SessionInfo } from "@stigmergy-dev/protocol";
+// it. Every line is a field of the session row or the queue the hub sends, or the newest context
+// reading and whole-log usage totals; a field nobody reported is left out rather than guessed.
+// Nothing here looks at the harness's name to decide what to show, so a harness this client has
+// never heard of gets the same rail.
+import type { QueuedMessage, SessionInfo, SessionUsage } from "@stigmergy-dev/protocol";
 import { dollars, tokens } from "./format.ts";
-import type { LatestUsage } from "./rows.ts";
 
 let {
   session,
   queued,
-  usage = {},
-}: { session: SessionInfo; queued: readonly QueuedMessage[]; usage?: LatestUsage } = $props();
+  context,
+}: {
+  session: SessionInfo;
+  queued: readonly QueuedMessage[];
+  context?: { used: number; window: number } | undefined;
+} = $props();
 
 interface Fact {
   key: string;
@@ -25,13 +28,13 @@ interface Fact {
   title?: string;
 }
 
-/** The newest usage report's tokens, in the words the transcript's usage row uses. */
-function reportTokens(last: NonNullable<LatestUsage["last"]>): string | undefined {
+/** A session's whole-log token totals, in the words the transcript's usage row uses. */
+function totalTokens(total: SessionUsage): string | undefined {
   const parts: string[] = [];
-  if (last.input !== undefined) parts.push(`in ${tokens(last.input)}`);
-  if (last.output !== undefined) parts.push(`out ${tokens(last.output)}`);
-  if (last.cacheRead !== undefined) parts.push(`cache ${tokens(last.cacheRead)} read`);
-  if (last.cacheWrite !== undefined) parts.push(`${tokens(last.cacheWrite)} written`);
+  if (total.input !== undefined) parts.push(`in ${tokens(total.input)}`);
+  if (total.output !== undefined) parts.push(`out ${tokens(total.output)}`);
+  if (total.cacheRead !== undefined) parts.push(`cache ${tokens(total.cacheRead)} read`);
+  if (total.cacheWrite !== undefined) parts.push(`${tokens(total.cacheWrite)} written`);
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
@@ -69,24 +72,24 @@ const facts = $derived.by(() => {
     session.command === undefined
       ? undefined
       : { key: "command", label: "command", value: session.command, code: true },
-    usage.sessionUsd === undefined
+    session.usage === undefined || totalTokens(session.usage) === undefined
+      ? undefined
+      : { key: "usage", label: "usage", value: totalTokens(session.usage) ?? "" },
+    session.usage?.costUsd === undefined
       ? undefined
       : {
           key: "cost",
           label: "session cost",
-          value: `est. ${dollars(usage.sessionUsd)}`,
+          value: `est. ${dollars(session.usage.costUsd)}`,
           title: "Estimated from the usage the agent reported, not a bill",
         },
-    usage.context === undefined
+    context === undefined
       ? undefined
       : {
           key: "context",
           label: "context",
-          value: `${tokens(usage.context.used)} of ${tokens(usage.context.window)}`,
+          value: `${tokens(context.used)} of ${tokens(context.window)}`,
         },
-    usage.last === undefined || reportTokens(usage.last) === undefined
-      ? undefined
-      : { key: "last-usage", label: "last usage", value: reportTokens(usage.last) ?? "" },
     {
       key: "queue",
       label: "queue",

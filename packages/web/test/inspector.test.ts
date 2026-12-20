@@ -102,32 +102,42 @@ describe("Inspector", () => {
     );
   });
 
-  it("shows the session's cost, its context and its newest usage, as the agent reported them", () => {
+  it("shows the session's whole-log usage totals, its estimated cost and its context", () => {
     render(Inspector, {
       props: {
-        session: session(),
+        session: session({
+          usage: {
+            input: 2,
+            output: 19,
+            cacheRead: 18570,
+            cacheWrite: 40,
+            costUsd: 0.1842,
+          },
+        }),
         queued: [],
-        usage: {
-          sessionUsd: 0.1842,
-          context: { used: 45210, window: 200000 },
-          last: { key: "9", type: "usage", input: 2, output: 19, cacheRead: 18570, cacheWrite: 0 },
-        },
+        context: { used: 45210, window: 200000 },
       },
     });
     expect(facts()).toMatchObject({
+      usage: "in 2 · out 19 · cache 18.6k read · 40 written",
       cost: "est. $0.1842",
       context: "45.2k of 200k",
-      "last-usage": "in 2 · out 19 · cache 18.6k read · 0 written",
     });
     const cost = screen.getByTestId("inspector").querySelector('[data-fact="cost"]');
     expect(cost?.getAttribute("title")).toContain("not a bill");
   });
 
-  it("leaves usage out until the agent has reported some", () => {
+  it("leaves usage out until the hub has reported some", () => {
     inspect();
-    for (const absent of ["cost", "context", "last-usage"]) {
+    for (const absent of ["usage", "cost", "context"]) {
       expect(facts(), absent).not.toHaveProperty(absent);
     }
+  });
+
+  it("shows a token total with no cost when the harness reported no money", () => {
+    inspect({ usage: { input: 10, output: 5 } });
+    expect(facts()).toMatchObject({ usage: "in 10 · out 5" });
+    expect(facts()).not.toHaveProperty("cost");
   });
 
   it("names detached subagents once the turn is over", () => {

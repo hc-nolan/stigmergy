@@ -2,6 +2,7 @@
 
 Status: accepted · 2026-12-14 · supersedes the last sentence of the third decision paragraph of
 [0037](0037-a-usage-row-is-priced-by-its-turn.md) ("that row shows the session figure and no price")
+· its last consequence is superseded by [0047](0047-session-usage-totals-from-the-log.md)
 
 ## Context
 

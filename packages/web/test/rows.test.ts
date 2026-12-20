@@ -1,6 +1,6 @@
 import type { SessionEvent, StoredEvent } from "@stigmergy-dev/protocol";
 import { describe, expect, it } from "vitest";
-import { buildRows, latestUsage } from "../src/lib/rows.ts";
+import { buildRows, latestContext } from "../src/lib/rows.ts";
 
 // The fold from events to rows, where two events become one line. A page, a live frame and a
 // replay all hold the same events, so what a reader sees is decided here and nowhere else.
@@ -301,27 +301,24 @@ describe("the transcript", () => {
   });
 });
 
-describe("the newest usage", () => {
-  it("takes each figure from the newest event that carried it, and sums nothing", () => {
-    const usage = latestUsage(
+describe("the newest context", () => {
+  it("takes the newest reading a context event carried", () => {
+    const context = latestContext(
       buildRows([
         stored({ type: "usage", input: 5, output: 50, sessionCostUsd: 0.1 }),
         stored({ type: "context", used: 1000, window: 200000 }),
         stored({ type: "usage", input: 2, output: 19, sessionCostUsd: 0.2 }),
         stored({ type: "context", used: 4000, window: 200000 }),
-        // A report without a running total leaves the last one standing.
         stored({ type: "usage", input: 1, output: 3 }),
       ]),
     );
 
-    expect(usage.last).toMatchObject({ input: 1, output: 3 });
-    expect(usage.sessionUsd).toBe(0.2);
-    expect(usage.context).toEqual({ used: 4000, window: 200000 });
+    expect(context).toEqual({ used: 4000, window: 200000 });
   });
 
   it("reports nothing when no event did", () => {
     expect(
-      latestUsage(buildRows([stored({ type: "message", role: "user", id: "u", text: "hi" })])),
-    ).toEqual({});
+      latestContext(buildRows([stored({ type: "message", role: "user", id: "u", text: "hi" })])),
+    ).toBeUndefined();
   });
 });

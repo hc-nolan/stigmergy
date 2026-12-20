@@ -11,6 +11,7 @@ import {
   messageIdOf,
   type SessionEvent,
   type SessionId,
+  type SessionUsage,
   type StoredEvent,
   summarizeArgs,
 } from "@stigmergy-dev/protocol";
@@ -219,6 +220,47 @@ export class EventLog {
   }
 
   /**
+   * A session's usage totals over the whole log, folded from its `usage` events in `seq` order.
+   * Tokens are summed wherever a report carried them; the cost is the newest running total a
+   * harness reported, or the sum of per-event costs for a harness that reports none. `undefined`
+   * until the log holds a usage event.
+   */
+  usageTotals(sessionId: SessionId): SessionUsage | undefined {
+    const rows = this.db
+      .prepare("select payload from event where session_id = ? and kind = 'usage' order by seq")
+      .all(sessionId) as unknown as { payload: string }[];
+    type Usage = Extract<SessionEvent, { type: "usage" }>;
+    let seen = false;
+    let input: number | undefined;
+    let output: number | undefined;
+    let cacheRead: number | undefined;
+    let cacheWrite: number | undefined;
+    let costSum: number | undefined;
+    let runningCost: number | undefined;
+    for (const row of rows) {
+      const event = JSON.parse(row.payload) as Usage;
+      seen = true;
+      input = sum(input, event.input);
+      output = sum(output, event.output);
+      cacheRead = sum(cacheRead, event.cacheRead);
+      cacheWrite = sum(cacheWrite, event.cacheWrite);
+      costSum = sum(costSum, event.costUsd);
+      if (event.sessionCostUsd !== undefined) runningCost = event.sessionCostUsd;
+    }
+    if (!seen) return undefined;
+    // A harness that reports a running total spans the whole session, so the sum of any per-event
+    // figures beside it would count the same turn twice.
+    const costUsd = runningCost ?? costSum;
+    return {
+      ...(input === undefined ? {} : { input }),
+      ...(output === undefined ? {} : { output }),
+      ...(cacheRead === undefined ? {} : { cacheRead }),
+      ...(cacheWrite === undefined ? {} : { cacheWrite }),
+      ...(costUsd === undefined ? {} : { costUsd }),
+    };
+  }
+
+  /**
    * Full-text search over one session's transcript, newest first. Deltas are indexed while they
    * live and go when they coalesce, so a finished turn is found by its message, once.
    */
@@ -349,6 +391,11 @@ export function searchTextOf(event: SessionEvent): string | undefined {
     default:
       return undefined;
   }
+}
+
+function sum(total: number | undefined, value: number | undefined): number | undefined {
+  if (value === undefined) return total;
+  return (total ?? 0) + value;
 }
 
 function join(parts: (string | undefined)[]): string | undefined {
