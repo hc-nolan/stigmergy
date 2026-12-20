@@ -465,6 +465,18 @@ describe("usage totals", () => {
     db.close();
   });
 
+  it("keeps the spend from before a harness restart when the running total drops", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", input: 10, sessionCostUsd: 0.5 });
+    log.append(session.id, { type: "usage", input: 3, sessionCostUsd: 0.1 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 13, costUsd: 0.6 });
+
+    // A second restart adds to what the earlier processes spent rather than replacing it.
+    log.append(session.id, { type: "usage", input: 1, sessionCostUsd: 0.05 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 14, costUsd: 0.65 });
+    db.close();
+  });
+
   it("sums per-event costs when the harness reports no running total", () => {
     const { log, session, db } = fresh();
     log.append(session.id, { type: "usage", input: 10, output: 2, costUsd: 0.002 });

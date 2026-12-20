@@ -32,8 +32,8 @@ export interface SessionUsage {
   /** Prompt tokens written to the provider's cache, summed over the log. */
   cacheWrite?: number;
   /**
-   * Estimated cost in USD: the newest running total a harness reported, or the sum of per-event
-   * costs when the harness reports no running total.
+   * Estimated cost in USD: the newest running total a harness reported plus the totals a restart
+   * superseded, or the sum of per-event costs when the harness reports no running total.
    */
   costUsd?: number;
 }

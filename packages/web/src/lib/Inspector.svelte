@@ -55,6 +55,7 @@ function when(ms: number): string {
 }
 
 const facts = $derived.by(() => {
+  const usageTokens = session.usage === undefined ? undefined : totalTokens(session.usage);
   const all: (Fact | undefined)[] = [
     { key: "host", label: "host", value: session.host },
     { key: "harness", label: "harness", value: session.harness },
@@ -72,9 +73,7 @@ const facts = $derived.by(() => {
     session.command === undefined
       ? undefined
       : { key: "command", label: "command", value: session.command, code: true },
-    session.usage === undefined || totalTokens(session.usage) === undefined
-      ? undefined
-      : { key: "usage", label: "usage", value: totalTokens(session.usage) ?? "" },
+    usageTokens === undefined ? undefined : { key: "usage", label: "usage", value: usageTokens },
     session.usage?.costUsd === undefined
       ? undefined
       : {

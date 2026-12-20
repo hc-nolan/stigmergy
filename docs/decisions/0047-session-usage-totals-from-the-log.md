@@ -18,14 +18,17 @@ reader with all of it.
 
 **The hub folds a session's usage events when it builds the session frame.** Every token field a
 report carried is summed over the whole log: `input`, `output`, `cacheRead`, `cacheWrite`. The
-cost is the newest `sessionCostUsd` a harness reported, or the sum of the per-event `costUsd`
-figures when no report carried a running total. A field no report carried stays absent. The
-totals travel as an optional `SessionInfo.usage` on the `session` frame, so the client holds no
-second copy (G1, G3).
+cost is the newest `sessionCostUsd` a harness reported plus any running totals a restart
+superseded, or the sum of the per-event `costUsd` figures when no report carried a running total.
+A running total covers only the harness process that reported it, so a lower figure after a
+restart adds the previous total to what the new one says. A field no report carried stays absent.
+The totals travel as an optional `SessionInfo.usage` on the `session` frame, so the client holds
+no second copy (G1, G3).
 
-**The fold is a query at attach, not state written on commit.** The hub reads the usage rows when
-it builds a session frame. Nothing is added to the `session` row, so the totals cannot drift from
-the log and a reindex reproduces them.
+**The fold is a query on every session frame, not state written on commit.** The hub reads the
+usage rows when it builds a session frame, whether the client is attaching or the session moved.
+Nothing is added to the `session` row, so the totals cannot drift from the log and a reindex
+reproduces them.
 
 **The session frame goes out again when a committed batch holds a usage event**, so a rail open
 while a turn is running sees the total move without waiting for the turn to end.

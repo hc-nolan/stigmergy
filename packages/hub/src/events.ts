@@ -221,9 +221,9 @@ export class EventLog {
 
   /**
    * A session's usage totals over the whole log, folded from its `usage` events in `seq` order.
-   * Tokens are summed wherever a report carried them; the cost is the newest running total a
-   * harness reported, or the sum of per-event costs for a harness that reports none. `undefined`
-   * until the log holds a usage event.
+   * Tokens are summed wherever a report carried them. The cost is the newest running total a
+   * harness reported, plus the running totals a restart superseded, or the sum of per-event costs
+   * for a harness that reports no running total. `undefined` until the log holds a usage event.
    */
   usageTotals(sessionId: SessionId): SessionUsage | undefined {
     const rows = this.db
@@ -237,6 +237,8 @@ export class EventLog {
     let cacheWrite: number | undefined;
     let costSum: number | undefined;
     let runningCost: number | undefined;
+    /** Running totals from earlier harness processes, kept whole when a restart lowers the total. */
+    let carried = 0;
     for (const row of rows) {
       const event = JSON.parse(row.payload) as Usage;
       seen = true;
@@ -245,12 +247,19 @@ export class EventLog {
       cacheRead = sum(cacheRead, event.cacheRead);
       cacheWrite = sum(cacheWrite, event.cacheWrite);
       costSum = sum(costSum, event.costUsd);
-      if (event.sessionCostUsd !== undefined) runningCost = event.sessionCostUsd;
+      if (event.sessionCostUsd !== undefined) {
+        // A running total covers only the process that reported it, so a drop means the harness
+        // restarted its session and the earlier total belongs to a finished process.
+        if (runningCost !== undefined && event.sessionCostUsd < runningCost) {
+          carried += runningCost;
+        }
+        runningCost = event.sessionCostUsd;
+      }
     }
     if (!seen) return undefined;
     // A harness that reports a running total spans the whole session, so the sum of any per-event
     // figures beside it would count the same turn twice.
-    const costUsd = runningCost ?? costSum;
+    const costUsd = runningCost === undefined ? costSum : carried + runningCost;
     return {
       ...(input === undefined ? {} : { input }),
       ...(output === undefined ? {} : { output }),
