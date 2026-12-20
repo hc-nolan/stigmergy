@@ -71,6 +71,7 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
       opened={hub.opened}
       harnesses={hub.harnesses}
       onopen={(sessionId) => void hub.open(sessionId)}
+      onclose={(sessionId) => void hub.command(sessionId, { type: "close" })}
       onspawn={spawn}
       onmodels={models}
     />

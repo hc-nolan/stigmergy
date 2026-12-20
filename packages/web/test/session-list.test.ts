@@ -1,4 +1,4 @@
-import type { HarnessInfo, ModelInfo } from "@stigmergy-dev/protocol";
+import type { HarnessInfo, ModelInfo, SessionInfo } from "@stigmergy-dev/protocol";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SpawnOptions } from "../src/lib/hub.svelte.ts";
@@ -30,6 +30,7 @@ function sheet(models: ModelInfo[] = MODELS) {
       sessions: [],
       opened: undefined,
       onopen: () => {},
+      onclose: () => {},
       harnesses: HARNESSES,
       onspawn,
       onmodels,
@@ -108,6 +109,7 @@ describe("a harness that claims no models", () => {
         sessions: [],
         opened: undefined,
         onopen: () => {},
+        onclose: () => {},
         harnesses: [{ name: "pty", capabilities: [], installed: true }],
         onspawn,
         onmodels,
@@ -135,6 +137,7 @@ describe("starting a terminal session", () => {
         sessions: [],
         opened: undefined,
         onopen: () => {},
+        onclose: () => {},
         harnesses: [{ name: "pty", capabilities: ["terminal", "abort"], installed: true }],
         onspawn,
         onmodels,
@@ -166,6 +169,7 @@ describe("starting a terminal session", () => {
         sessions: [],
         opened: undefined,
         onopen: () => {},
+        onclose: () => {},
         harnesses: [{ name: "pty", capabilities: ["terminal", "abort"], installed: true }],
         onspawn,
         onmodels: async () => [],
@@ -179,5 +183,75 @@ describe("starting a terminal session", () => {
 
     await waitFor(() => expect(onspawn).toHaveBeenCalled());
     expect(onspawn.mock.calls[0]?.[2]?.command).toBeUndefined();
+  });
+});
+
+function listed(overrides: Partial<SessionInfo> = {}): SessionInfo {
+  return {
+    id: "box:11111111-1111-4111-8111-111111111111",
+    host: "box",
+    harness: "pi",
+    capabilities: [],
+    cwd: "/work",
+    title: "work",
+    createdAt: 1_000,
+    status: "idle",
+    busy: false,
+    ...overrides,
+  };
+}
+
+function list(sessions: SessionInfo[]) {
+  const onopen = vi.fn();
+  const onclose = vi.fn();
+  render(SessionList, {
+    props: {
+      sessions,
+      opened: undefined,
+      onopen,
+      onclose,
+      harnesses: HARNESSES,
+      onspawn: async () => {},
+      onmodels: async () => MODELS,
+    },
+  });
+  return { onopen, onclose };
+}
+
+describe("closing a session from its card", () => {
+  it("closes the session without opening it, and keeps its card in the list", async () => {
+    const { onopen, onclose } = list([listed()]);
+    await fireEvent.click(screen.getByTestId("close-session"));
+
+    expect(onclose).toHaveBeenCalledWith("box:11111111-1111-4111-8111-111111111111");
+    expect(onopen).not.toHaveBeenCalled();
+    expect(screen.getByTestId("session-row")).not.toBeNull();
+  });
+
+  it("asks before stopping a turn in flight", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onclose } = list([listed({ status: "running", busy: true })]);
+    await fireEvent.click(screen.getByTestId("close-session"));
+    expect(confirm).toHaveBeenCalled();
+    expect(onclose).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    await fireEvent.click(screen.getByTestId("close-session"));
+    expect(onclose).toHaveBeenCalledWith("box:11111111-1111-4111-8111-111111111111");
+    confirm.mockRestore();
+  });
+
+  it("asks before closing a terminal", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onclose } = list([listed({ capabilities: ["terminal"] })]);
+    await fireEvent.click(screen.getByTestId("close-session"));
+    expect(confirm).toHaveBeenCalled();
+    expect(onclose).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it("offers no close control on a session that already exited", () => {
+    list([listed({ status: "exited" })]);
+    expect(screen.queryByTestId("close-session")).toBeNull();
   });
 });

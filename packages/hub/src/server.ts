@@ -39,6 +39,7 @@ import {
   type RelayInfo,
   type RelaySpec,
   type SessionActivity,
+  type SessionEvent,
   type SessionId,
   type SessionInfo,
   type SessionStatus,
@@ -387,6 +388,8 @@ class Hub implements HubServer {
   readonly #flushing = new Set<SessionId>();
   /** Sessions already told that they ended with messages waiting, so the notice is said once. */
   readonly #stranded = new Set<SessionId>();
+  /** Sessions whose close is stopping the process, so a second close adds no second notice. */
+  readonly #closingSessions = new Set<SessionId>();
   /** Minutes of quiet before an idle agent is stopped; `0` never is. */
   readonly #idleCloseMinutes: number;
   /** The sweep's timer, when it runs. */
@@ -967,6 +970,12 @@ class Hub implements HubServer {
         focused: command.focused,
       };
       this.#send(connection, { type: "ok", id });
+      return;
+    }
+    // Closing stops the process, which every session has: the hub owns it and asks nothing of the
+    // harness.
+    if (command.type === "close") {
+      await this.#close(connection, id, session);
       return;
     }
     const harness = this.#registry.get(session.harness);
@@ -1643,6 +1652,15 @@ class Hub implements HubServer {
     for (const connection of this.#followers.get(sessionId) ?? []) this.#send(connection, frame);
   }
 
+  /** Append an event the hub wrote itself and stream it to the session's followers. */
+  #append(sessionId: SessionId, event: SessionEvent): StoredEvent {
+    const stored = this.#log.append(sessionId, event);
+    for (const connection of this.#followers.get(sessionId) ?? []) {
+      this.#deliver(connection, sessionId, [stored]);
+    }
+    return stored;
+  }
+
   /** A spawn's row — live or errored — is new to every client, not just its followers. */
   #broadcastSessionToAll(sessionId: SessionId): void {
     const session = getSession(this.#db, sessionId);
@@ -1913,7 +1931,7 @@ class Hub implements HubServer {
     if (session.status === "exited") {
       if (!this.#stranded.has(sessionId) && headOfQueue(this.#db, sessionId) !== undefined) {
         this.#stranded.add(sessionId);
-        this.#log.append(sessionId, {
+        this.#append(sessionId, {
           type: "notice",
           level: "warning",
           message: "the session ended with messages still waiting; they are in its queue",
@@ -1942,7 +1960,7 @@ class Hub implements HubServer {
       );
     } catch (error) {
       frames = undefined;
-      this.#log.append(sessionId, {
+      this.#append(sessionId, {
         type: "notice",
         level: "error",
         message: `a queued message could not be sent: ${String(error)}`,
@@ -1951,7 +1969,7 @@ class Hub implements HubServer {
     if (frames === undefined || !Array.isArray(frames)) {
       restoreQueued(this.#db, sessionId, item);
       this.#broadcastQueue(sessionId);
-      this.#log.append(sessionId, {
+      this.#append(sessionId, {
         type: "notice",
         level: "warning",
         message: `a queued message could not be sent: ${harness.name} has no channel for a prompt`,
@@ -1964,12 +1982,55 @@ class Hub implements HubServer {
     } catch (error) {
       restoreQueued(this.#db, sessionId, item);
       this.#broadcastQueue(sessionId);
-      this.#log.append(sessionId, {
+      this.#append(sessionId, {
         type: "notice",
         level: "error",
         message: `a queued message could not be sent: ${String(error)}`,
       });
     }
+  }
+
+  // Closing from the client -----------------------------------------------------------------------
+
+  /**
+   * Stop a session's agent because the operator closed it. Hub-owned: it asks nothing of the
+   * harness, and an already exited session is already closed.
+   */
+  async #close(connection: Connection, id: number, session: SessionRecord): Promise<void> {
+    if (session.status === "exited" || this.#closingSessions.has(session.id)) {
+      this.#send(connection, { type: "ok", id });
+      return;
+    }
+    this.#closingSessions.add(session.id);
+    try {
+      await this.#stopAgent(session, "closed from the client");
+      await this.#drain(session.id);
+    } finally {
+      this.#closingSessions.delete(session.id);
+    }
+    this.#send(connection, { type: "ok", id });
+  }
+
+  /**
+   * Stop the relay of one session and record why: the driver first so the exit frames are not
+   * committed, then the process, then the row and one notice. The transcript, queue and open cards
+   * are left as they were.
+   */
+  async #stopAgent(session: SessionRecord, notice: string): Promise<void> {
+    await this.#drivers.get(session.id)?.stop();
+    this.#drivers.delete(session.id);
+    try {
+      await this.#host.request("relay.stop", { sessionId: session.id }).result;
+    } catch {
+      // The relay is already gone, which is the state this was reaching for.
+    }
+    setSessionStatus(this.#db, session.id, "exited");
+    this.#activity.delete(session.id);
+    this.#turnStarted.delete(session.id);
+    this.#clearActivityTimer(session.id);
+    this.#host.sessionEnded?.(session.id);
+    this.#append(session.id, { type: "notice", level: "info", message: notice });
+    this.#broadcastSessionToAll(session.id);
   }
 
   // The cards ------------------------------------------------------------------------------------
@@ -2053,25 +2114,10 @@ class Hub implements HubServer {
         terminal: this.#registry.get(session.harness)?.capabilities.includes("terminal") === true,
       };
       if (!idleForClose(candidate, now, windowMs)) continue;
-      // The driver first: stopping the relay under a reader would end its loop on a connection
-      // error, and the notice below is what the session should say.
-      await this.#drivers.get(session.id)?.stop();
-      this.#drivers.delete(session.id);
-      try {
-        await this.#host.request("relay.stop", { sessionId: session.id }).result;
-      } catch {
-        // The relay is already gone, which is the state this was reaching for.
-      }
-      setSessionStatus(this.#db, session.id, "exited");
-      this.#activity.delete(session.id);
-      this.#clearActivityTimer(session.id);
-      this.#host.sessionEnded?.(session.id);
-      this.#log.append(session.id, {
-        type: "notice",
-        level: "info",
-        message: `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
-      });
-      this.#broadcastSession(session.id);
+      await this.#stopAgent(
+        session,
+        `stopped after ${this.#idleCloseMinutes} minutes with nothing to do`,
+      );
       this.#notify(session.id, {
         id: session.id,
         title: basename(session.cwd),
@@ -2112,6 +2158,8 @@ const REQUIRED_CAPABILITY: Record<ClientCommand["type"], Capability | undefined>
   queueRemove: undefined,
   queueSteer: "steer",
   abort: "abort",
+  // Closing is the hub's own: it stops the relay every session has, whatever the harness can do.
+  close: undefined,
   permission: "permissions",
   answer: "questions",
   mode: "permissionModes",

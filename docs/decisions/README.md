@@ -52,6 +52,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0045](0045-ssh-host-verification.md)                      | ssh reaches hostd with a verified host key and a hybrid key exchange                         |
 | [0046](0046-signed-release-tags.md)                        | Releases are signed annotated tags, and a deploy verifies the tag it pins                    |
 | [0047](0047-session-usage-totals-from-the-log.md)          | Session usage totals come from the log, folded by the hub                                    |
+| [0048](0048-closing-a-session-from-the-client.md)          | Closing a session from the client stops its agent                                            |
 
 New records copy this shape:
 

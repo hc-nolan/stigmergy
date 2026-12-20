@@ -1104,6 +1104,89 @@ describe("the idle sweep", () => {
   }, 30_000);
 });
 
+describe("closing a session from the client", () => {
+  it("stops the agent and leaves the transcript, queue and open card as they were", async () => {
+    // No harness capabilities at all: closing is the hub's own and asks nothing of the harness.
+    const opened = await open({
+      registry: new HarnessRegistry([{ ...piHarness, capabilities: [] }]),
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "later" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const before = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+    const relay = opened.host.relay(opened.session.id);
+    expect(relay).toBeDefined();
+    // A client showing the list without following this session still gets the new row.
+    const observer = await connect(opened.hub);
+    await observer.until((frames) => frames.some((frame) => frame.type === "session"));
+
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "close" },
+    });
+    // A second close before the first finishes stops nothing twice.
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId: opened.session.id,
+      command: { type: "close" },
+    });
+    await wire.until(
+      (frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 4) &&
+        frames.some((frame) => frame.type === "ok" && frame.id === 5),
+    );
+    await relay?.exited;
+
+    expect(getSession(opened.db, opened.session.id)?.status).toBe("exited");
+    expect(opened.hub.drivers.has(opened.session.id)).toBe(false);
+    const after = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(kinds(after.slice(before.length), "notice").map((notice) => notice.message)).toEqual([
+      "closed from the client",
+      "the session ended with messages still waiting; they are in its queue",
+    ]);
+    expect(kinds(after, "permission-resolved")).toEqual([]);
+    expect(listQueue(opened.db, opened.session.id)).toEqual([
+      expect.objectContaining({ text: "later" }),
+    ]);
+    expect(wire.of("session").at(-1)?.session).toMatchObject({ status: "exited", busy: false });
+    await observer.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.status === "exited"),
+    );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) =>
+          frame.type === "event" &&
+          frame.event.type === "notice" &&
+          frame.event.message === "closed from the client",
+      ),
+    );
+  }, 30_000);
+
+  it("leaves an already closed session alone", async () => {
+    const opened = await open({ spawn: false });
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "close" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 2));
+    expect(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events).toEqual([]);
+  });
+});
+
 describe("answering a card", () => {
   // An answer is a frame written down the relay with no reply of its own: if the id is not a card
   // this session is waiting on, the agent has nothing to settle and the words vanish without a
