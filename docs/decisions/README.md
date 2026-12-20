@@ -50,6 +50,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0043](0043-the-pty-harness-amended.md)                    | The pty harness, amended: every frame unlogged, the bytes kept, a terminal never idle-closed |
 | [0044](0044-sign-in-through-an-oidc-provider.md)           | Sign-in through an OIDC provider, and no token over HTTP once it is on                       |
 | [0045](0045-ssh-host-verification.md)                      | ssh reaches hostd with a verified host key and a hybrid key exchange                         |
+| [0046](0046-signed-release-tags.md)                        | Releases are signed annotated tags, and a deploy verifies the tag it pins                    |
 
 New records copy this shape:
 
