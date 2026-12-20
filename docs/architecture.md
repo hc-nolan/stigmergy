@@ -86,6 +86,8 @@ them).
 
 - The hub reaches hostd by `ssh -L` to a loopback port, or by a direct `url` for a host on a trusted
   network. Tunnels are supervised and reopened; `BatchMode` keeps a missing key from hanging a deploy.
+  ssh checks the host key against its configured `known_hosts` and refuses an unknown or changed key,
+  and restricts the key exchange to a hybrid post-quantum one ([0045](decisions/0045-ssh-host-verification.md)).
 - **An agent reaches the hub's memory MCP** through `ssh -R` on the same connection, so a remote
   agent sees `STIGMERGY_MCP_URL=http://127.0.0.1:<port>/mcp` with a per-session token.
 - **Session id = `<host>:<uuid>`, minted by the hub at spawn** and stored in the relay descriptor. It

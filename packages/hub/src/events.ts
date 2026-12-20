@@ -66,7 +66,7 @@ export class EventLog {
    * Throws when the session does not exist, rather than writing an orphan.
    */
   append(sessionId: SessionId, event: SessionEvent, ts: number = this.now()): StoredEvent {
-    return this.commit(sessionId, [{ event, ts }])[0] as StoredEvent;
+    return this.commit(sessionId, [{ event, ts }], { hubAuthored: true })[0] as StoredEvent;
   }
 
   /**
@@ -99,7 +99,13 @@ export class EventLog {
       let seq = Math.max(session.seqHigh, this.tail(sessionId));
       let stored = entries.map((entry) => {
         seq += 1;
-        return this.insert(sessionId, entry.event, entry.ts ?? this.now(), seq);
+        return this.insert(
+          sessionId,
+          entry.event,
+          entry.ts ?? this.now(),
+          seq,
+          options.hubAuthored === true,
+        );
       });
       if (options.coalesce !== undefined) {
         const coalesce =
@@ -168,8 +174,10 @@ export class EventLog {
    */
   truncate(sessionId: SessionId, keepThrough: number): number {
     this.session(sessionId);
+    // A hub-authored row is not the translation of a frame, so it is not inside the window this
+    // drops and goes with the rows beside it.
     const result = this.db
-      .prepare("delete from event where session_id = ? and seq > ?")
+      .prepare("delete from event where session_id = ? and seq > ? and hub_authored = 0")
       .run(sessionId, keepThrough);
     return Number(result.changes);
   }
@@ -229,12 +237,18 @@ export class EventLog {
     return rows.map(toStored);
   }
 
-  private insert(sessionId: SessionId, event: SessionEvent, ts: number, seq: number): StoredEvent {
+  private insert(
+    sessionId: SessionId,
+    event: SessionEvent,
+    ts: number,
+    seq: number,
+    hubAuthored: boolean,
+  ): StoredEvent {
     // Redact before anything is written or indexed: what the log holds is what a follower gets back.
     const safe = redactEvent(event, this.secrets);
     this.db
       .prepare(
-        "insert into event (session_id, seq, ts, kind, message_id, search_text, payload) values (?, ?, ?, ?, ?, ?, ?)",
+        "insert into event (session_id, seq, ts, kind, message_id, search_text, payload, hub_authored) values (?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         sessionId,
@@ -244,6 +258,7 @@ export class EventLog {
         messageIdOf(safe) ?? null,
         searchTextOf(safe) ?? null,
         JSON.stringify(safe),
+        hubAuthored ? 1 : 0,
       );
     return { ...safe, seq, ts };
   }
@@ -295,6 +310,8 @@ export interface CommitOptions {
   coalesce?: string | readonly string[];
   /** The byte offset in the relay's raw log these events were translated from. */
   rawOffset?: number;
+  /** True for an event the hub wrote itself rather than translated from a raw frame. */
+  hubAuthored?: boolean;
 }
 
 export interface EndTurnOptions {

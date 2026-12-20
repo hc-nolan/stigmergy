@@ -13,7 +13,14 @@
 // receives the connection this module returns.
 
 import { spawn } from "node:child_process";
-import { HostdClient, hostdDescriptorPath, readHostdDescriptor } from "@stigmergy-dev/hostd";
+import {
+  HostdClient,
+  hostdDescriptorPath,
+  type PendingRequest,
+  readHostdDescriptor,
+} from "@stigmergy-dev/hostd";
+import type { HostdOp, HostdParams, HostdResult, HostdStreamItem } from "@stigmergy-dev/protocol";
+import { SshTunnel } from "./tunnel.ts";
 
 /** How long one dial may take: the TCP connect and the hello reply, together. */
 const DIAL_TIMEOUT_MS = 2_000;
@@ -97,4 +104,208 @@ function sleep(ms: number): Promise<void> {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export interface HostLinkOptions {
+  /** Dial one hostd connection; called at start and again after every connection closes. */
+  dial: () => Promise<HostdClient>;
+  /** Lines about a connection closing and reconnecting. */
+  log?: (line: string) => void;
+  /** Backoff before a redial, doubling up to `retryMaxMs`. */
+  retryInitialMs?: number;
+  retryMaxMs?: number;
+  /** Extra teardown for `close()`, such as stopping an ssh tunnel. */
+  dispose?: () => Promise<void> | void;
+}
+
+type ReconnectListener = () => void | Promise<void>;
+
+type HostLinkResponse<Op extends HostdOp> = PendingRequest<Op>;
+
+/**
+ * A hostd connection that survives its socket. Requests go to the current connection; when that
+ * connection ends the link dials again with backoff, and listeners hear once the new one is up.
+ * There is no queue of offline requests: callers see a failed request until a connection is back.
+ */
+export class HostLink {
+  readonly #options: HostLinkOptions;
+  readonly #listeners = new Set<ReconnectListener>();
+  #client: HostdClient | undefined;
+  #protocolVersion: number | undefined;
+  #closed = false;
+  #disposing: Promise<void> | undefined;
+
+  private constructor(options: HostLinkOptions) {
+    this.#options = options;
+  }
+
+  /** Dial once and return a link that will reconnect on its own if that connection closes. */
+  static async connect(options: HostLinkOptions): Promise<HostLink> {
+    const link = new HostLink(options);
+    const client = await options.dial();
+    link.#adopt(client);
+    void link.#supervise(client);
+    return link;
+  }
+
+  /** The protocol version of the current connection, or the last one that answered. */
+  get protocolVersion(): number | undefined {
+    return this.#client?.protocolVersion ?? this.#protocolVersion;
+  }
+
+  /** True while a connection is up and welcomed. */
+  get connected(): boolean {
+    return this.#client !== undefined;
+  }
+
+  request<Op extends HostdOp>(op: Op, params: HostdParams<Op>): HostLinkResponse<Op> {
+    const client = this.#client;
+    if (client === undefined) {
+      return failedRequest<Op>(new Error(`the host is not connected: ${op}`));
+    }
+    try {
+      return client.request(op, params);
+    } catch (error) {
+      return failedRequest<Op>(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** Be told when a connection has been dialled again after a drop. Unsubscribe with the return. */
+  onReconnect(listener: ReconnectListener): () => void {
+    if (this.#closed) return () => {};
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** Close the current connection, stop reconnecting and run any teardown the caller supplied. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    this.#listeners.clear();
+    this.#client?.close();
+    this.#client = undefined;
+    this.#disposing ??= Promise.resolve(this.#options.dispose?.()).then(() => undefined);
+    await this.#disposing;
+  }
+
+  #adopt(client: HostdClient): void {
+    this.#client = client;
+    this.#protocolVersion = client.protocolVersion ?? this.#protocolVersion;
+  }
+
+  #log(line: string): void {
+    this.#options.log?.(line);
+  }
+
+  async #supervise(initial: HostdClient): Promise<void> {
+    const initialDelay = this.#options.retryInitialMs ?? 250;
+    const maxDelay = this.#options.retryMaxMs ?? 5_000;
+    let client = initial;
+    let delay = initialDelay;
+    for (;;) {
+      await client.closed;
+      if (this.#closed) return;
+      this.#client = undefined;
+      this.#log("hostd connection closed; reconnecting");
+      let next: HostdClient | undefined;
+      while (next === undefined && !this.#closed) {
+        await sleepUnref(delay);
+        if (this.#closed) return;
+        try {
+          next = await this.#options.dial();
+        } catch (error) {
+          this.#log(`hostd reconnect failed: ${describe(error)}`);
+          delay = Math.min(delay * 2, maxDelay);
+        }
+      }
+      if (next === undefined) return;
+      if (this.#closed) {
+        next.close();
+        return;
+      }
+      client = next;
+      this.#adopt(client);
+      delay = initialDelay;
+      this.#log("hostd reconnected");
+      for (const listener of [...this.#listeners]) {
+        try {
+          const outcome = listener();
+          if (outcome !== undefined) {
+            void Promise.resolve(outcome).catch((error) =>
+              this.#log(`host reconnect listener failed: ${describe(error)}`),
+            );
+          }
+        } catch (error) {
+          this.#log(`host reconnect listener failed: ${describe(error)}`);
+        }
+      }
+    }
+  }
+}
+
+export interface SshHostOptions {
+  /** Anything ssh takes as a destination: a ~/.ssh/config alias, or user@host. */
+  ssh: string;
+  /** The hostd loopback port on that machine. */
+  port: number;
+  /** The hostd token from its descriptor. */
+  token: string;
+  /** A reverse forward exposing a local hub port at a loopback port on the host (the hub's MCP). */
+  remoteForward?: { localPort: number; remotePort: number };
+  /** Environment for the ssh child. Default: this process's. */
+  env?: NodeJS.ProcessEnv;
+  log?: (line: string) => void;
+  /** How long one hostd dial may take after the tunnel is up (default 2s). */
+  dialTimeoutMs?: number;
+  retryInitialMs?: number;
+  retryMaxMs?: number;
+}
+
+/** A reconnecting hostd link to a host reached over an ssh tunnel. Closing it closes the tunnel. */
+export async function connectSshHost(options: SshHostOptions): Promise<HostLink> {
+  const log = options.log ?? (() => {});
+  const tunnel = new SshTunnel({
+    ssh: options.ssh,
+    remotePort: options.port,
+    log,
+    ...(options.remoteForward === undefined ? {} : { remoteForward: options.remoteForward }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  });
+  try {
+    return await HostLink.connect({
+      dial: async () => {
+        const localPort = await tunnel.ensure();
+        return await HostdClient.connect(`tcp://127.0.0.1:${localPort}`, options.token, {
+          timeoutMs: options.dialTimeoutMs ?? 2_000,
+        });
+      },
+      log,
+      retryInitialMs: options.retryInitialMs ?? 200,
+      retryMaxMs: options.retryMaxMs ?? 5_000,
+      dispose: () => tunnel.stop(),
+    });
+  } catch (error) {
+    await tunnel.stop();
+    throw error;
+  }
+}
+
+function sleepUnref(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
+}
+
+/** A request that failed before reaching a hostd: empty stream and a rejected result. */
+function failedRequest<Op extends HostdOp>(error: Error): HostLinkResponse<Op> {
+  const result = Promise.reject<HostdResult<Op>>(error);
+  result.catch(() => {});
+  const items: AsyncIterable<HostdStreamItem<Op>> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.resolve({ value: undefined, done: true as const }),
+    }),
+  };
+  return { id: 0, items, result, cancel: () => {} };
 }

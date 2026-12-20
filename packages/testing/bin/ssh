@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// The fake ssh (src/fake-ssh/main.ts), first on PATH for tests.
+import "../src/fake-ssh/main.ts";

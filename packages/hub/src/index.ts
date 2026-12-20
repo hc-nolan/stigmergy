@@ -23,3 +23,4 @@ export * from "./registry.ts";
 export * from "./server.ts";
 export * from "./sessions.ts";
 export * from "./static.ts";
+export * from "./tunnel.ts";
