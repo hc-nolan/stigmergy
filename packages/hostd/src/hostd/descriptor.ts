@@ -39,6 +39,11 @@ export function readHostdDescriptor(path: string): HostdDescriptor | undefined {
   } catch {
     return undefined;
   }
+  return parseHostdDescriptor(value);
+}
+
+/** A descriptor parsed from JSON, or undefined when it is not this hostd's shape. */
+export function parseHostdDescriptor(value: unknown): HostdDescriptor | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as Record<string, unknown>;
   const { pid, url, token, hostdHash, protocolVersion, startedAt } = candidate;

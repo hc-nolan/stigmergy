@@ -3,6 +3,7 @@
 
 import { connect } from "node:net";
 import {
+  type ContentHash,
   type HelloReply,
   type HostdError,
   type HostdOp,
@@ -89,6 +90,11 @@ export class HostdClient {
   /** The version hostd agreed to speak, once it has welcomed us. */
   get protocolVersion(): number | undefined {
     return this.#welcome?.protocolVersion;
+  }
+
+  /** The content hash of the bundle hostd welcomed us as. */
+  get hostdHash(): ContentHash | undefined {
+    return this.#welcome?.hostdHash;
   }
 
   /**

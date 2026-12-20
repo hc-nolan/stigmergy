@@ -10,18 +10,19 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { contentHash } from "@stigmergy-dev/protocol";
-import { connectHostd, connectSshHost, HostLink } from "./host.ts";
+import { connectHostd, HostLink } from "./host.ts";
+import { connectRemoteHost, readHostdBundle } from "./install.ts";
 import type { OidcSettings } from "./oidc.ts";
 import { type HubFlags, startHub } from "./program.ts";
 
-/** The workspace hostd entry this build spawns until the bundle install lands (ADR 0026 §1). */
+/** The workspace hostd entry the local hub spawns as a detached child. */
 const WORKSPACE_HOSTD = resolve(import.meta.dirname, "..", "..", "hostd", "src", "main.ts");
+/** The hostd bundle the hub ships to a remote machine, built by `pnpm build:hostd`. */
+const HOSTD_BUNDLE = resolve(import.meta.dirname, "..", "..", "hostd", "dist", "hostd.mjs");
 /** The built web package the hub serves by default. */
 const WORKSPACE_WEB = resolve(import.meta.dirname, "..", "..", "web", "build");
 /** The environment variable the OIDC client secret is read from. */
 const OIDC_SECRET_ENV = "STIGMERGY_OIDC_CLIENT_SECRET";
-/** The environment variable a remote hostd's token is read from when `--ssh` is used. */
-const HOSTD_TOKEN_ENV = "STIGMERGY_HOSTD_TOKEN";
 
 function parseFlags(argv: string[]): HubFlags {
   const flags: HubFlags = {
@@ -37,7 +38,6 @@ function parseFlags(argv: string[]): HubFlags {
     allowedSubjects: string[];
   } = { allowedSubjects: [] };
   let sshDestination: string | undefined;
-  let sshHostdPort: number | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
@@ -93,24 +93,11 @@ function parseFlags(argv: string[]): HubFlags {
       case "--ssh":
         sshDestination = take("--ssh");
         break;
-      case "--hostd-port": {
-        const port = Number(take("--hostd-port"));
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          throw new Error("--hostd-port needs a number from 1 to 65535");
-        }
-        sshHostdPort = port;
-        break;
-      }
       default:
         throw new Error(`unknown flag ${flag}`);
     }
   }
-  if (sshDestination !== undefined) {
-    if (sshHostdPort === undefined) throw new Error("--ssh needs --hostd-port");
-    flags.ssh = { destination: sshDestination, hostdPort: sshHostdPort };
-  } else if (sshHostdPort !== undefined) {
-    throw new Error("--hostd-port is for --ssh");
-  }
+  if (sshDestination !== undefined) flags.ssh = { destination: sshDestination };
   const settings = oidcSettings(oidc);
   if (settings !== undefined) flags.oidc = settings;
   return flags;
@@ -159,18 +146,14 @@ async function main(): Promise<void> {
   const log = (line: string): void => {
     process.stderr.write(`hub: ${line}\n`);
   };
-  let host: HostLink;
+  let host: HostLink | Awaited<ReturnType<typeof connectRemoteHost>>["router"];
   if (flags.ssh !== undefined) {
-    const token = process.env[HOSTD_TOKEN_ENV];
-    if (token === undefined || token === "") {
-      throw new Error(`--ssh needs the hostd token in ${HOSTD_TOKEN_ENV}`);
-    }
-    host = await connectSshHost({
-      ssh: flags.ssh.destination,
-      port: flags.ssh.hostdPort,
-      token,
-      log,
+    const bundle = await readHostdBundle(HOSTD_BUNDLE).catch((error: unknown) => {
+      throw new Error(
+        `cannot read ${HOSTD_BUNDLE}: ${error instanceof Error ? error.message : String(error)} (run pnpm build:hostd)`,
+      );
     });
+    host = (await connectRemoteHost({ ssh: flags.ssh.destination, bundle, log })).router;
   } else {
     const hostdHash = await contentHash(readFileSync(WORKSPACE_HOSTD));
     host = await HostLink.connect({

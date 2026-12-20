@@ -85,12 +85,13 @@ export class Hostd {
   }
 
   /**
-   * Live relays on this host, whether or not this process is holding them: a daemon must not exit
-   * from under one. Reading it changes nothing; `relay.list` is what prunes a stale descriptor.
+   * Live relays this hostd spawned, whether or not this process is holding them: a daemon must
+   * not exit from under one, and an older hostd drains once none of its own relays remain.
    */
   get liveRelays(): number {
-    return listDescriptors(this.#options.relaysDir).filter((descriptor) => isAlive(descriptor.pid))
-      .length;
+    return listDescriptors(this.#options.relaysDir).filter(
+      (descriptor) => descriptor.hostdHash === this.#options.hostdHash && isAlive(descriptor.pid),
+    ).length;
   }
 
   call(op: string, raw: unknown, ctx: OpContext): Promise<unknown> {
@@ -193,6 +194,8 @@ export class Hostd {
         sessionId,
         "--hostd",
         this.#options.hostdHash,
+        "--protocol",
+        String(this.#protocolVersion),
         "--cwd",
         cwd,
         // Named outright, not derived from the environment: a `relay.spawn` env that overrides

@@ -13,6 +13,7 @@ export * from "./events.ts";
 export * from "./host.ts";
 export * from "./idle.ts";
 export * from "./input.ts";
+export * from "./install.ts";
 export * from "./notify.ts";
 export * from "./oidc.ts";
 export * from "./paths.ts";

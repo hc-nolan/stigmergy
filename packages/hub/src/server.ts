@@ -163,11 +163,18 @@ export type HostConnection = RelayReader &
   RelayWriter &
   HostSpawn &
   HostStop &
-  CompanionInstallHost;
+  CompanionInstallHost &
+  RoutedHost;
 
 /** A host connection that says when it has dialled a new connection after the last one ended. */
 interface ReconnectableHost {
   onReconnect(listener: () => void | Promise<void>): () => void;
+}
+
+/** A host connection that can keep older hostds for the sessions they spawned. */
+interface RoutedHost {
+  protocolVersionFor?(sessionId: SessionId): number | undefined;
+  sessionEnded?(sessionId: SessionId): void;
 }
 
 function reconnectable(host: HostConnection): host is HostConnection & ReconnectableHost {
@@ -1413,6 +1420,7 @@ class Hub implements HubServer {
       const session = getSession(this.#db, sessionId);
       if (session !== undefined) {
         setSessionStatus(this.#db, sessionId, ended);
+        if (ended === "exited") this.#releaseSession(sessionId);
         // An answer that lands with nobody watching is what the desk is for (ADR 0029).
         const settled = ended === "idle" || ended === "exited" || ended === "error";
         const watched = (this.#followers.get(sessionId)?.size ?? 0) > 0;
@@ -1425,6 +1433,17 @@ class Hub implements HubServer {
       }
     }
     for (const input of notifications) this.#notify(sessionId, input);
+  }
+
+  /** Let the hostd that owned an exited session drop it, once its driver has stopped reading. */
+  #releaseSession(sessionId: SessionId): void {
+    const release = (): void => this.#host.sessionEnded?.(sessionId);
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined) {
+      release();
+      return;
+    }
+    void driver.finished.finally(release);
   }
 
   /**
@@ -1608,7 +1627,8 @@ class Hub implements HubServer {
   async #write(sessionId: SessionId, frames: readonly CommandFrame[]): Promise<void> {
     const previous = this.#writes.get(sessionId) ?? Promise.resolve();
     const mine = previous.then(async () => {
-      const current = this.#hostAtLeast(UNLOGGED_INPUT_VERSION);
+      const spoken = this.#host.protocolVersionFor?.(sessionId) ?? this.#host.protocolVersion;
+      const current = spoken !== undefined && spoken >= UNLOGGED_INPUT_VERSION;
       const prepared = frames.map((frame) => ({
         frame,
         parts: inputParts(JSON.stringify(frame.frame)),
@@ -1617,7 +1637,7 @@ class Hub implements HubServer {
       // frame to the agent as a line of its own. Refused before anything is written.
       if (!current && prepared.some(({ frame, parts }) => frame.unlogged || parts.length > 1)) {
         throw new Error(
-          `this host's hostd speaks protocol ${this.#host.protocolVersion ?? "unknown"}, which cannot take this input safely; restart it on the current version`,
+          `this host's hostd speaks protocol ${spoken ?? "unknown"}, which cannot take this input safely; restart it on the current version`,
         );
       }
       for (const { frame, parts } of prepared) {
@@ -1939,6 +1959,7 @@ class Hub implements HubServer {
         // The relay is already gone, which is the state this was reaching for.
       }
       setSessionStatus(this.#db, session.id, "exited");
+      this.#host.sessionEnded?.(session.id);
       this.#log.append(session.id, {
         type: "notice",
         level: "info",

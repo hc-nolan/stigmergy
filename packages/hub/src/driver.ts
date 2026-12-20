@@ -120,6 +120,11 @@ export class Driver {
     return this.#loop;
   }
 
+  /** Resolves when this driver's loop has ended, whether normally or with a failure. */
+  get finished(): Promise<void> {
+    return this.#loop ?? Promise.resolve();
+  }
+
   /**
    * Stop the loop, cancelling the read in flight, and wait for it to end. Idempotent, and a stop
    * before a start is simply a no-op: it must not leave a driver that never reads.

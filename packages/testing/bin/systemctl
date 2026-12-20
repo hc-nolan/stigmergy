@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// The fake systemctl (src/fake-systemctl/main.ts), first on PATH for tests.
+import "../src/fake-systemctl/main.ts";

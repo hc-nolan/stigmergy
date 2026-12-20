@@ -15,6 +15,7 @@ export { FakeRelay } from "./fake-host/relay.ts";
 export { FakeOidc, type FakeOidcOptions } from "./fake-oidc.ts";
 export * from "./fake-pi/index.ts";
 export { FAKE_SSH_DEFAULT_KEX, FAKE_SSH_ENV } from "./fake-ssh/env.ts";
+export { FAKE_SYSTEMCTL_ENV } from "./fake-systemctl/env.ts";
 export {
   alive,
   FAKE_BIN,

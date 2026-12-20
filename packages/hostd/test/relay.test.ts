@@ -43,9 +43,13 @@ afterEach(async () => {
   await isolation?.cleanup();
 });
 
-function start(env: Record<string, string> = {}, agentArgv: string[] = ["pi"]): Running {
+function start(
+  env: Record<string, string> = {},
+  agentArgv: string[] = ["pi"],
+  protocolVersion?: number,
+): Running {
   const sessionId = mintSessionId("test");
-  return startAt(sessionId, relayPaths(sessionId, isolation.env), env, agentArgv);
+  return startAt(sessionId, relayPaths(sessionId, isolation.env), env, agentArgv, protocolVersion);
 }
 
 function startAt(
@@ -53,6 +57,7 @@ function startAt(
   paths: RelayPaths,
   env: Record<string, string>,
   agentArgv: string[] = ["pi"],
+  protocolVersion?: number,
 ): Running {
   const child = spawn(
     process.execPath,
@@ -65,6 +70,7 @@ function startAt(
       HOSTD_HASH,
       "--cwd",
       isolation.dir,
+      ...(protocolVersion === undefined ? [] : ["--protocol", String(protocolVersion)]),
       "--",
       ...agentArgv,
     ],
@@ -386,6 +392,22 @@ describe("the relay", () => {
     });
     await client.input("first part", undefined, true);
     await expect(client.input("c2Vjb25k", "base64")).rejects.toMatchObject({ code: "bad-params" });
+    client.close();
+  });
+
+  it("refuses unlogged and split input on a protocol 1 relay", async () => {
+    isolation = useIsolation();
+    const relay = start({}, ["pi"], 1);
+    const client = await attach(relay);
+    expect(client.protocolVersion).toBe(1);
+    await expect(client.input("x", undefined, undefined, true)).rejects.toMatchObject({
+      code: "unsupported-version",
+    });
+    await expect(client.input("x", undefined, true)).rejects.toMatchObject({
+      code: "unsupported-version",
+    });
+    // A plain frame still goes through on the older relay.
+    expect(await client.input('{"type":"prompt","message":"hi"}')).toBe(0);
     client.close();
   });
 

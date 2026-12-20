@@ -86,10 +86,7 @@ export class SshTunnel {
     if (this.#stopping) throw this.#stoppedError();
     let kexPromise = this.#kex;
     if (kexPromise === undefined) {
-      kexPromise = supportedHybridKex(
-        this.#options.env ?? process.env,
-        this.#stopController.signal,
-      );
+      kexPromise = hybridKex(this.#options.env ?? process.env, this.#stopController.signal);
       this.#kex = kexPromise;
       // A probe that failed (ssh missing, a transient error) is retried on the next start; one
       // that succeeded is a property of this ssh and stays cached.
@@ -276,7 +273,7 @@ export class SshTunnel {
  * with only hybrids in it leaves ssh no classical exchange to negotiate, so an old machine is
  * refused instead of quietly downgraded.
  */
-function supportedHybridKex(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+export function hybridKex(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error("ssh tunnel stopped"));
