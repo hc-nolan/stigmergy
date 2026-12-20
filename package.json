@@ -26,6 +26,7 @@
     "@playwright/test": "1.66.0",
     "@stigmergy-dev/harness-claude": "workspace:*",
     "@stigmergy-dev/harness-pi": "workspace:*",
+    "@stigmergy-dev/harness-pty": "workspace:*",
     "@stigmergy-dev/hub": "workspace:*",
     "@stigmergy-dev/testing": "workspace:*",
     "@types/node": "^26.6.12",

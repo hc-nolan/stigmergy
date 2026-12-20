@@ -3,7 +3,7 @@
 // open session stays mounted so switching tabs keeps its view.
 import type { HarnessName, ModelInfo } from "@stigmergy-dev/protocol";
 import { onMount } from "svelte";
-import { HubClient } from "../lib/hub.svelte.ts";
+import { HubClient, type SpawnOptions } from "../lib/hub.svelte.ts";
 import {
   listenForSessionOpen,
   notifyFrom,
@@ -42,8 +42,8 @@ onMount(() => {
   };
 });
 
-async function spawn(harness: HarnessName, cwd: string, model?: string): Promise<void> {
-  const sessionId = await hub.spawn(harness, cwd, model);
+async function spawn(harness: HarnessName, cwd: string, options?: SpawnOptions): Promise<void> {
+  const sessionId = await hub.spawn(harness, cwd, options);
   await hub.open(sessionId);
 }
 
@@ -90,7 +90,7 @@ async function models(harness: HarnessName): Promise<ModelInfo[]> {
       <div class="panes">
         {#each hub.tabs as id (id)}
           <div class="pane" class:parked={hub.opened !== id} inert={hub.opened !== id}>
-            <SessionPane {hub} sessionId={id} />
+            <SessionPane {hub} sessionId={id} active={hub.opened === id} />
           </div>
         {/each}
         {#if hub.opened === undefined}

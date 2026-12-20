@@ -39,6 +39,8 @@ jobs:
           echo "PLAYWRIGHT_VERSION=$version" >> "$GITHUB_ENV"
 
       - run: pnpm build:web
+      # The pty harness's companion, for the terminal session the e2e specs start.
+      - run: pnpm build:companions
 
       # The container is the fresh machine: empty HOME, nothing installed in it but Node and the
       # browsers, and the checkout mounted read-write only so results can come back out. The user

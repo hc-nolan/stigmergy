@@ -20,6 +20,7 @@ export const CONTROLS: readonly Control[] = [
   { capability: "steer", control: "Composer.svelte's send now, and Queue.svelte's" },
   { capability: "images", control: "Composer.svelte's paste" },
   { capability: "abort", control: "+page.svelte's abort button" },
+  { capability: "terminal", control: "TerminalPane.svelte, in SessionPane.svelte" },
   { capability: "permissions", control: "PermissionCard.svelte, in Row.svelte" },
   { capability: "questions", control: "QuestionCard.svelte, in Row.svelte" },
   { capability: "models", control: "Options.svelte's picker, and SessionList.svelte's sheet" },

@@ -14,6 +14,8 @@ afterEach(cleanup);
 function composer(
   overrides: {
     busy?: boolean;
+    disabled?: boolean;
+    terminal?: boolean;
     capabilities?: readonly Capability[];
     commands?: readonly CommandInfo[];
   } = {},
@@ -50,6 +52,12 @@ describe("the composer while a turn is in flight", () => {
     expect(screen.getByTestId("send").textContent?.trim()).toBe("Send");
     expect(box().placeholder).toBe("Message the agent");
   });
+
+  it("says it sends a line when the session is a terminal", () => {
+    composer({ terminal: true, capabilities: ["terminal", "abort"] });
+    expect(box().placeholder).toBe("Send a line to the terminal");
+    expect(box().getAttribute("aria-label")).toBe("Send a line to the terminal");
+  });
 });
 
 describe("sending from the composer", () => {
@@ -75,6 +83,16 @@ describe("sending from the composer", () => {
     await fireEvent.click(screen.getByTestId("composer-steer"));
     expect(byButton.onsteer).toHaveBeenCalledWith("stop, go left");
     expect(byButton.onsend).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing while the composer is disabled, by click or by Enter", async () => {
+    const { onsend, onsteer } = composer({ disabled: true, capabilities: ["steer"] });
+    await fireEvent.input(box(), { target: { value: "no longer running" } });
+    await fireEvent.keyDown(box(), { key: "Enter" });
+    await fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    await fireEvent.click(screen.getByTestId("send"));
+    expect(onsend).not.toHaveBeenCalled();
+    expect(onsteer).not.toHaveBeenCalled();
   });
 
   it("keeps the words when the hub refuses them", async () => {

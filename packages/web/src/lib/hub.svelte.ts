@@ -24,6 +24,7 @@ import {
   type StoredEvent,
 } from "@stigmergy-dev/protocol";
 import { SvelteMap } from "svelte/reactivity";
+import { drives } from "./controls.ts";
 import type { PushInfo } from "./notifications.ts";
 
 /** How many events one page asks for: a screenful or so, so a long transcript pages back. */
@@ -38,9 +39,21 @@ export class Transcript {
   older = $state(false);
   /** The newest `seq` applied: every arriving event is placed against this. */
   last = 0;
+  /** Whether this transcript was read from its first event, as a terminal's has to be. */
+  fromStart = false;
 }
 
 export type Connection = "connecting" | "open" | "closed";
+
+/** What the new-session sheet sends besides the harness and its directory. */
+export interface SpawnOptions {
+  model?: string;
+  /** The command a terminal session runs. Absent: the host user's login shell. */
+  command?: string;
+  /** The grid a terminal session starts at. */
+  cols?: number;
+  rows?: number;
+}
 
 /** What a session's agent says it offers, as far as this client has heard. */
 export interface Options {
@@ -87,6 +100,12 @@ export class HubClient {
   #opens = 0;
   /** The newest page being read for a session, shared by any open that needs it. */
   readonly #reading = new Map<SessionId, Promise<void>>();
+  /** A full transcript read being replayed for a session, shared by any open that needs it. */
+  readonly #readingAll = new Map<SessionId, Promise<void>>();
+  /** Sessions being re-read from the first event: live frames would race the replay cursor. */
+  readonly #replaying = new Set<SessionId>();
+  /** Counts finished follow catch-ups per session, so a pane can reclaim its grid after one. */
+  readonly #follows = new SvelteMap<SessionId, number>();
   /**
    * The requests waiting for a reply, by the id this client minted. Held as objects rather than as
    * bare functions so the reply is delivered by a named call, not by invoking whatever the hub's
@@ -94,6 +113,11 @@ export class HubClient {
    * way: the value that answers is the one this side stored).
    */
   readonly #pending = new Map<number, { answer: (reply: ClientReply) => void }>();
+
+  /** How many follow catch-ups this page has finished for a session. */
+  followCount(sessionId: SessionId): number {
+    return this.#follows.get(sessionId) ?? 0;
+  }
 
   /**
    * What is waiting for the session's turn to end. Empty for a session the hub has said nothing
@@ -267,7 +291,15 @@ export class HubClient {
     }
     if (!this.tabs.includes(sessionId)) this.tabs.push(sessionId);
     const transcript = this.transcript(sessionId);
-    await this.#readTail(sessionId, transcript);
+    const session = this.sessions.find((held) => held.id === sessionId);
+    // A terminal is replayed from its first event: its screen is every byte before it, so the tail
+    // page would draw only the last screenful. A tab that was tail-read before its row arrived is
+    // re-read here, even if the row itself arrived while another tab was in front.
+    if (session !== undefined && drives(session.capabilities, "terminal")) {
+      await this.#readFromStartAfterAll(sessionId, transcript);
+    } else {
+      await this.#readTail(sessionId, transcript);
+    }
     // Another open ran while this page was in flight: that call owns the view now, even if it is
     // this same session again.
     if (this.opened !== sessionId || this.#opens !== opens) return;
@@ -279,8 +311,12 @@ export class HubClient {
       sessionId,
       after: transcript.last,
     }));
-    if (followed.type === "error") this.problem = failed(followed);
-    else await this.syncVisibility();
+    if (followed.type === "error") {
+      this.problem = failed(followed);
+    } else {
+      this.#follows.set(sessionId, (this.#follows.get(sessionId) ?? 0) + 1);
+      await this.syncVisibility();
+    }
   }
 
   /**
@@ -301,6 +337,90 @@ export class HubClient {
         focused: document.hasFocus(),
       },
     }));
+  }
+
+  /** Read a terminal's whole transcript from the first event, then follow from its newest. */
+  async #readAll(sessionId: SessionId, transcript: Transcript): Promise<void> {
+    if (transcript.read && transcript.fromStart) return;
+    let pending = this.#readingAll.get(sessionId);
+    if (pending === undefined) {
+      pending = (async () => {
+        // A tail page may still be on its way; let it land before replacing it with the replay.
+        await this.#reading.get(sessionId);
+        if (transcript.read && !transcript.fromStart) {
+          transcript.events = [];
+          transcript.last = 0;
+          transcript.read = false;
+          transcript.older = false;
+        }
+        transcript.fromStart = true;
+        let cursor = 0;
+        let target: number | undefined;
+        for (;;) {
+          const reply = await this.#request((id) => ({
+            type: "events",
+            id,
+            query: { sessionId, after: cursor, limit: PAGE_SIZE },
+          }));
+          if (reply.type !== "page") {
+            this.problem = failed(reply);
+            return;
+          }
+          const page = reply.page;
+          target ??= page.tail;
+          for (const event of page.events) {
+            if (placeEvent(transcript.last, event.seq) === "apply") {
+              transcript.last = event.seq;
+              this.#insert(transcript, event);
+            }
+          }
+          const newest = page.events.at(-1)?.seq ?? cursor;
+          if (!page.newer || newest <= cursor || newest >= target) {
+            transcript.last = Math.max(transcript.last, target);
+            transcript.older = false;
+            transcript.read = true;
+            break;
+          }
+          cursor = newest;
+        }
+      })().finally(() => {
+        this.#readingAll.delete(sessionId);
+      });
+      this.#readingAll.set(sessionId, pending);
+    }
+    await pending;
+  }
+
+  /**
+   * A session opened before its row arrived was read as a chat's tail. Once the row says it is a
+   * terminal, throw that away and read the whole transcript from the first event instead.
+   */
+  async #readFromStartAfterAll(sessionId: SessionId, transcript: Transcript): Promise<void> {
+    if (transcript.fromStart) return;
+    transcript.fromStart = true;
+    this.#replaying.add(sessionId);
+    try {
+      // Stop live delivery first: a live `event` frame would raise the cursor past the replay
+      // pages and make them look already held.
+      await this.#request((id) => ({ type: "unfollow", id, sessionId }));
+      await this.#reading.get(sessionId);
+      transcript.events = [];
+      transcript.last = 0;
+      transcript.read = false;
+      transcript.older = false;
+      await this.#readAll(sessionId, transcript);
+    } finally {
+      this.#replaying.delete(sessionId);
+    }
+    if (this.opened !== sessionId) return;
+    const followed = await this.#request((id) => ({
+      type: "follow",
+      id,
+      sessionId,
+      after: transcript.last,
+    }));
+    if (followed.type === "error") this.problem = failed(followed);
+    else this.#follows.set(sessionId, (this.#follows.get(sessionId) ?? 0) + 1);
   }
 
   /** Read a session's newest page once; another open waiting on it shares the same request. */
@@ -392,13 +512,17 @@ export class HubClient {
   }
 
   /** Ask the hub to start a session, and resolve with the session id it minted. */
-  async spawn(harness: HarnessName, cwd: string, model?: string): Promise<SessionId> {
+  async spawn(harness: HarnessName, cwd: string, options: SpawnOptions = {}): Promise<SessionId> {
+    const { model, command, cols, rows } = options;
     const reply = await this.#request((id) => ({
       type: "spawn",
       id,
       harness,
       cwd,
       ...(model === undefined || model === "" ? {} : { model }),
+      ...(command === undefined || command === "" ? {} : { command }),
+      ...(cols === undefined ? {} : { cols }),
+      ...(rows === undefined ? {} : { rows }),
     }));
     if (reply.type === "spawned") {
       this.problem = undefined;
@@ -501,10 +625,19 @@ export class HubClient {
     const index = this.sessions.findIndex((held) => held.id === session.id);
     if (index < 0) this.sessions.push(session);
     else this.sessions[index] = session;
+    if (session.id === this.opened && drives(session.capabilities, "terminal")) {
+      const transcript = this.#transcripts.get(session.id);
+      if (transcript !== undefined && !transcript.fromStart) {
+        void this.#readFromStartAfterAll(session.id, transcript);
+      }
+    }
   }
 
   /** One live event, placed against the newest `seq` this client has applied. */
   #place(sessionId: SessionId, event: StoredEvent): void {
+    // While a session is re-read from its first event, the pages are the truth: any frame still
+    // in flight from the old follow is already in the log the replay reads.
+    if (this.#replaying.has(sessionId)) return;
     const transcript = this.transcript(sessionId);
     // A page and the follow may overlap, and coalescing leaves legal holes: the only question is
     // whether this `seq` is newer than what is held (ADR 0022).

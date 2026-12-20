@@ -82,7 +82,7 @@ whatever it does not cover is still yours to check. A guard failure is a real fa
 ```sh
 pnpm install --frozen-lockfile
 pnpm check          # typecheck, the root TypeScript (e2e), Biome, Vitest
-pnpm test:e2e       # Playwright; needs `pnpm build:web` and Docker
+pnpm test:e2e       # Playwright; needs `pnpm build:web`, `pnpm build:companions` and Docker
 pnpm guards         # the denylist over tracked files
 pnpm format         # Biome --write, before `pnpm check`
 ```

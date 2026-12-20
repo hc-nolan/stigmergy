@@ -11,9 +11,10 @@ import type {
   SessionInfo,
 } from "@stigmergy-dev/protocol";
 import { drives } from "./controls.ts";
-import type { HubClient } from "./hub.svelte.ts";
+import type { HubClient, SpawnOptions } from "./hub.svelte.ts";
 import NotifyBell from "./NotifyBell.svelte";
 import { hint, showsUnread } from "./sessions.ts";
+import { initialGrid } from "./terminal-grid.ts";
 
 let {
   hub,
@@ -29,7 +30,7 @@ let {
   opened: SessionId | undefined;
   onopen: (sessionId: SessionId) => void;
   harnesses: HarnessInfo[];
-  onspawn: (harness: HarnessName, cwd: string, model?: string) => Promise<void>;
+  onspawn: (harness: HarnessName, cwd: string, options?: SpawnOptions) => Promise<void>;
   /** The models a harness last reported, for the sheet that opens before a session exists. */
   onmodels: (harness: HarnessName) => Promise<ModelInfo[]>;
 } = $props();
@@ -38,11 +39,15 @@ const installed = $derived(harnesses.filter((harness) => harness.installed));
 /** What the harness the form is on says it can do: the model picker is its `models` capability's. */
 const chosen = $derived(harnesses.find((item) => item.name === harness));
 const offersModels = $derived(chosen !== undefined && drives(chosen.capabilities, "models"));
+const offersTerminal = $derived(
+  chosen !== undefined && drives(chosen.capabilities, "terminal"),
+);
 
 let showForm = $state(false);
 let harness = $state<HarnessName>("");
 let cwd = $state("");
 let model = $state("");
+let command = $state("");
 let models = $state<ModelInfo[]>([]);
 let busy = $state(false);
 let problem = $state<string | undefined>(undefined);
@@ -72,10 +77,19 @@ async function submit(): Promise<void> {
   problem = undefined;
   busy = true;
   try {
-    await onspawn(harness, cwd, model === "" ? undefined : model);
+    const options: SpawnOptions = {};
+    if (model !== "") options.model = model;
+    if (offersTerminal) {
+      if (command.trim() !== "") options.command = command.trim();
+      const grid = initialGrid();
+      options.cols = grid.cols;
+      options.rows = grid.rows;
+    }
+    await onspawn(harness, cwd, options);
     showForm = false;
     cwd = "";
     model = "";
+    command = "";
   } catch (caught) {
     problem = caught instanceof Error ? caught.message : String(caught);
   } finally {
@@ -128,6 +142,17 @@ async function submit(): Promise<void> {
           bind:value={cwd}
         />
       </label>
+      {#if offersTerminal}
+        <label>
+          Command
+          <input
+            type="text"
+            data-testid="command-input"
+            placeholder="the host user's login shell"
+            bind:value={command}
+          />
+        </label>
+      {/if}
       {#if offersModels}
         {#if models.length > 0}
           <label>

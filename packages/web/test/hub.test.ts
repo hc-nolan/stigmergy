@@ -434,6 +434,228 @@ describe("tabs", () => {
     expect(client.opened).toBeUndefined();
   });
 
+  it("reads a terminal session from its first event and follows from its newest", async () => {
+    const { client, socket } = await connected();
+    socket.answer({
+      type: "session",
+      session: {
+        id: SESSION,
+        host: "box",
+        harness: "pty",
+        capabilities: ["terminal", "abort"],
+        cwd: "/work",
+        title: "work",
+        createdAt: 1,
+        status: "running",
+        busy: false,
+      },
+    });
+    const events: StoredEvent[] = [
+      { seq: 1, ts: 1000, type: "terminal-size", cols: 80, rows: 24 },
+      { seq: 2, ts: 2000, type: "terminal", data: "one" },
+      { seq: 3, ts: 3000, type: "terminal", data: "two" },
+      { seq: 4, ts: 4000, type: "terminal", data: "three" },
+    ];
+    socket.responder = (message) => {
+      const id = message.id as number;
+      if (message.type === "events") {
+        const after = (message.query as { after?: number }).after ?? 0;
+        const page = events.filter((held) => held.seq > after).slice(0, 2);
+        return {
+          type: "page",
+          id,
+          page: {
+            sessionId: SESSION,
+            events: page,
+            tail: 4,
+            older: false,
+            newer: (page.at(-1)?.seq ?? after) < 4,
+          },
+        };
+      }
+      if (message.type === "follow" || message.type === "unfollow" || message.type === "command") {
+        return { type: "ok", id };
+      }
+      return undefined;
+    };
+
+    await client.open(SESSION);
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([1, 2, 3, 4]);
+    expect(
+      sent(socket, "events").map((message) => (message.query as { after?: number }).after),
+    ).toEqual([0, 2]);
+    expect(sent(socket, "follow").at(-1)).toMatchObject({ sessionId: SESSION, after: 4 });
+  });
+
+  it("re-reads from the first event even while a live frame arrives mid-replay", async () => {
+    const { client, socket } = await connected();
+    const events: StoredEvent[] = [
+      { seq: 1, ts: 1000, type: "terminal", data: "one" },
+      { seq: 2, ts: 2000, type: "terminal", data: "two" },
+      { seq: 3, ts: 3000, type: "terminal", data: "three" },
+    ];
+    // Hold the replay's first page so a live frame can be delivered while the re-read is in flight.
+    let replay: (() => void) | undefined;
+    socket.responder = (message) => {
+      const id = message.id as number;
+      if (message.type === "events") {
+        const query = message.query as { after?: number; limit?: number };
+        if (query.after === undefined) {
+          return {
+            type: "page",
+            id,
+            page: {
+              sessionId: SESSION,
+              events: [events[2]],
+              tail: 3,
+              older: true,
+              newer: false,
+            },
+          };
+        }
+        if (replay === undefined) {
+          replay = () => {
+            socket.answer({
+              type: "page",
+              id,
+              page: {
+                sessionId: SESSION,
+                events,
+                tail: 3,
+                older: false,
+                newer: false,
+              },
+            });
+          };
+          return undefined;
+        }
+        const page = events.filter((held) => held.seq > (query.after ?? 0));
+        return {
+          type: "page",
+          id,
+          page: {
+            sessionId: SESSION,
+            events: page,
+            tail: 3,
+            older: false,
+            newer: false,
+          },
+        };
+      }
+      if (message.type === "follow" || message.type === "unfollow" || message.type === "command") {
+        return { type: "ok", id };
+      }
+      return undefined;
+    };
+
+    await client.open(SESSION);
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([3]);
+    socket.answer({
+      type: "session",
+      session: {
+        id: SESSION,
+        host: "box",
+        harness: "pty",
+        capabilities: ["terminal", "abort"],
+        cwd: "/work",
+        title: "work",
+        createdAt: 1,
+        status: "running",
+        busy: false,
+      },
+    });
+
+    for (let attempt = 0; attempt < 100 && replay === undefined; attempt += 1) {
+      await new Promise((done) => setTimeout(done, 1));
+    }
+    expect(replay).toBeDefined();
+    // An event frame still in flight from the old follow must not advance the replay cursor.
+    socket.answer({ type: "event", sessionId: SESSION, event: events[1] });
+    replay?.();
+
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (client.transcript(SESSION).events.length === 3) break;
+      await new Promise((done) => setTimeout(done, 1));
+    }
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([1, 2, 3]);
+    expect(sent(socket, "follow").at(-1)).toMatchObject({ sessionId: SESSION, after: 3 });
+  });
+
+  it("re-reads a tail-opened terminal whose row arrived while another tab was in front", async () => {
+    const { client, socket } = await connected();
+    const events: StoredEvent[] = [
+      { seq: 1, ts: 1000, type: "terminal-size", cols: 80, rows: 24 },
+      { seq: 2, ts: 2000, type: "terminal", data: "one" },
+      { seq: 3, ts: 3000, type: "terminal", data: "two" },
+    ];
+    socket.responder = (message) => {
+      const id = message.id as number;
+      if (message.type === "events") {
+        const query = message.query as { sessionId: SessionId; after?: number };
+        if (query.sessionId !== SESSION) {
+          return {
+            type: "page",
+            id,
+            page: { sessionId: OTHER, events: [], tail: 0, older: false, newer: false },
+          };
+        }
+        if (query.after === undefined) {
+          return {
+            type: "page",
+            id,
+            page: { sessionId: SESSION, events: [events[2]], tail: 3, older: true, newer: false },
+          };
+        }
+        return {
+          type: "page",
+          id,
+          page: {
+            sessionId: SESSION,
+            events: events.filter((held) => held.seq > (query.after ?? 0)),
+            tail: 3,
+            older: false,
+            newer: false,
+          },
+        };
+      }
+      if (message.type === "follow" || message.type === "unfollow" || message.type === "command") {
+        return { type: "ok", id };
+      }
+      return undefined;
+    };
+
+    // Opened before its row: the client falls back to the tail page, then switches tabs.
+    await client.open(SESSION);
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([3]);
+    await client.open(OTHER);
+    // The row arrives while other tabs are in front, so no re-read starts yet.
+    socket.answer({
+      type: "session",
+      session: {
+        id: SESSION,
+        host: "box",
+        harness: "pty",
+        capabilities: ["terminal", "abort"],
+        cwd: "/work",
+        title: "work",
+        createdAt: 1,
+        status: "running",
+        busy: false,
+      },
+    });
+    await new Promise((done) => setTimeout(done, 5));
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([3]);
+
+    // Coming back reads the whole transcript from the first event instead.
+    await client.open(SESSION);
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (client.transcript(SESSION).events.length === 3) break;
+      await new Promise((done) => setTimeout(done, 1));
+    }
+    expect(client.transcript(SESSION).events.map((held) => held.seq)).toEqual([1, 2, 3]);
+    expect(sent(socket, "follow").at(-1)).toMatchObject({ sessionId: SESSION, after: 3 });
+  });
+
   it("parking keeps the tab and its state while showing the list", async () => {
     const { client, socket } = await connected();
     tabHub(socket);
@@ -446,5 +668,31 @@ describe("tabs", () => {
     const pages = sent(socket, "events").length;
     await client.open(SESSION);
     expect(sent(socket, "events").length).toBe(pages);
+  });
+});
+
+describe("starting a session", () => {
+  it("sends the model, command and grid the sheet chose, and nothing it left out", async () => {
+    const { client, socket } = await connected();
+    socket.responder = (message) => ({
+      type: "spawned",
+      id: message.id as number,
+      sessionId: SESSION,
+    });
+
+    await client.spawn("pty", "/work", { command: "sh", cols: 90, rows: 20 });
+    expect(sent(socket, "spawn").at(-1)).toMatchObject({
+      harness: "pty",
+      cwd: "/work",
+      command: "sh",
+      cols: 90,
+      rows: 20,
+    });
+    await client.spawn("pi", "/work");
+    const plain = sent(socket, "spawn").at(-1) ?? {};
+    expect(plain).not.toHaveProperty("model");
+    expect(plain).not.toHaveProperty("command");
+    expect(plain).not.toHaveProperty("cols");
+    expect(plain).not.toHaveProperty("rows");
   });
 });
