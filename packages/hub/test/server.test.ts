@@ -712,6 +712,62 @@ describe("the session frames", () => {
       kind: "permission",
       label: "needs approval · Allow dangerous command?",
     });
+
+    // Approving brings the command's hint back while it runs, then the settle clears it.
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "permission", id: "ui1", value: "Allow" },
+    });
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.status === "idle"),
+    );
+    const labels = wire
+      .of("session")
+      .map((frame) => frame.session.activity?.label)
+      .filter((label): label is string => label !== undefined);
+    expect(labels).toEqual([
+      "writing",
+      "bash · ls",
+      "needs approval · Allow dangerous command?",
+      "bash · ls",
+    ]);
+  }, 30_000);
+
+  it("clears a timed-out card's hint without waiting for another event", async () => {
+    const opened = await open({ spawn: false });
+    const now = Date.now();
+    opened.log.append(opened.session.id, { type: "status", status: "running", since: now }, now);
+    opened.log.append(
+      opened.session.id,
+      { type: "thinking", messageId: "m1", text: "weighing " },
+      now + 1,
+    );
+    opened.log.append(
+      opened.session.id,
+      {
+        type: "permission",
+        id: "p1",
+        kind: "confirm",
+        title: "Run a command",
+        timeoutMs: 150,
+      },
+      now + 2,
+    );
+    opened.db.prepare("update session set status = 'running' where id = ?").run(opened.session.id);
+
+    const wire = await following(opened.hub, opened.session.id);
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.activity?.kind === "permission",
+      ),
+    );
+    await wire.until((frames) =>
+      frames.some(
+        (frame) => frame.type === "session" && frame.session.activity?.kind === "thinking",
+      ),
+    );
   }, 30_000);
 
   it("shows thinking while a turn streams a thinking block, and clears it when the turn ends", async () => {
