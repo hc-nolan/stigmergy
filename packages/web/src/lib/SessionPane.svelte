@@ -11,17 +11,26 @@ import Queue from "./Queue.svelte";
 import Reported from "./Reported.svelte";
 import { buildRows, latestUsage } from "./rows.ts";
 import { sessionCommands } from "./session-commands.ts";
+import TerminalPane from "./TerminalPane.svelte";
 import Transcript from "./Transcript.svelte";
 
-let { hub, sessionId }: { hub: HubClient; sessionId: SessionId } = $props();
+let {
+  hub,
+  sessionId,
+  active = true,
+}: { hub: HubClient; sessionId: SessionId; active?: boolean } = $props();
 
 const session = $derived(hub.sessions.find((held) => held.id === sessionId));
 const transcript = $derived(hub.transcript(sessionId));
-const rows = $derived(buildRows(transcript.events));
-const usage = $derived(latestUsage(rows));
 const queued = $derived(hub.queue(sessionId));
 // What the agent says it offers; empty until it has answered.
 const options = $derived(hub.options(sessionId));
+// A terminal session draws its bytes in xterm.js instead of folding them into chat rows.
+const isTerminal = $derived(session !== undefined && drives(session.capabilities, "terminal"));
+const ended = $derived(session?.status === "exited" || session?.status === "error");
+// A terminal transcript grows without bound and has no chat rows to fold on every chunk.
+const rows = $derived(isTerminal ? [] : buildRows(transcript.events));
+const usage = $derived(latestUsage(rows));
 
 const commands = $derived(sessionCommands(hub, sessionId));
 
@@ -74,12 +83,22 @@ let details = $state(false);
         <p class="problem" data-testid="problem">{hub.problem}</p>
       {/if}
 
-      <Transcript
-        {rows}
-        older={transcript.older}
-        onolder={() => hub.older(sessionId)}
-        oncommand={commands.command}
-      />
+      {#if isTerminal}
+        <TerminalPane
+          events={transcript.events}
+          {active}
+          disabled={ended}
+          catchUp={hub.followCount(sessionId)}
+          oncommand={commands.command}
+        />
+      {:else}
+        <Transcript
+          {rows}
+          older={transcript.older}
+          onolder={() => hub.older(sessionId)}
+          oncommand={commands.command}
+        />
+      {/if}
       <Queue
         items={queued}
         capabilities={session.capabilities}
@@ -93,6 +112,8 @@ let details = $state(false);
         capabilities={session.capabilities}
         commands={options.commands}
         busy={session.busy}
+        terminal={isTerminal}
+        disabled={isTerminal && ended}
       />
     </div>
 

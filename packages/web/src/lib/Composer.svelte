@@ -12,6 +12,7 @@ let {
   commands = [],
   disabled = false,
   busy = false,
+  terminal = false,
 }: {
   onsend: (text: string, images: ImageAttachment[]) => Promise<boolean>;
   onsteer: (text: string) => Promise<boolean>;
@@ -20,6 +21,8 @@ let {
   commands?: readonly CommandInfo[];
   disabled?: boolean;
   busy?: boolean;
+  /** A terminal session takes a line, which is sent with a return at the end. */
+  terminal?: boolean;
 } = $props();
 
 /** Prefixes the menu's ids: a pane is kept mounted per open session, so each composer has its own. */
@@ -35,7 +38,13 @@ const MENU_SIZE = 8;
 const canSteer = $derived(busy && drives(capabilities, "steer"));
 const canAttach = $derived(drives(capabilities, "images"));
 const submitLabel = $derived(busy ? "Queue" : "Send");
-const hint = $derived(busy ? "Message the agent — it waits for this turn to end" : "Message the agent");
+const hint = $derived(
+  busy
+    ? "Message the agent — it waits for this turn to end"
+    : terminal
+      ? "Send a line to the terminal"
+      : "Message the agent",
+);
 
 let text = $state("");
 let images = $state<ImageAttachment[]>([]);
@@ -106,7 +115,7 @@ function menuKey(event: KeyboardEvent): boolean {
 }
 
 async function send(): Promise<void> {
-  if (empty || sending || reading > 0) return;
+  if (disabled || empty || sending || reading > 0) return;
   sending = true;
   const sent = images;
   // Kept on a refusal, so the operator's words and pictures are not lost to a hub that said no.
@@ -120,7 +129,7 @@ async function send(): Promise<void> {
 
 /** The same words, sent now: the turn in flight is interrupted and this goes in after it. */
 async function steer(): Promise<void> {
-  if (!steerable || sending || !canSteer) return;
+  if (disabled || !steerable || sending || !canSteer) return;
   sending = true;
   if (await onsteer(text.trim())) text = "";
   sending = false;
@@ -208,7 +217,7 @@ function onkeydown(event: KeyboardEvent): void {
   {/if}
   <div class="row">
   <textarea
-    aria-label="Message the agent"
+    aria-label={terminal ? "Send a line to the terminal" : "Message the agent"}
     aria-autocomplete={offered.length > 0 ? "list" : undefined}
     aria-controls={menuOpen ? `${uid}-commands` : undefined}
     aria-activedescendant={menuOpen ? `${uid}-command-${highlighted}` : undefined}

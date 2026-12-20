@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { claudeHarness } from "@stigmergy-dev/harness-claude";
 import { piArgv, piHarness } from "@stigmergy-dev/harness-pi";
+import { ptyHarness } from "@stigmergy-dev/harness-pty";
 import {
   adoptSessions,
   createHubServer,
@@ -70,6 +71,9 @@ const registry = new HarnessRegistry([
     detect: () => ({ installed: true, version: "0.0.0-fake-sdk" }),
     companion: { name: "claude", bundle: () => readFileSync(claudeBundle) },
   },
+  // The real pty harness and its companion over util-linux `script`: the test runs a shell, which
+  // is not an agent, so there is nothing here to fake.
+  ptyHarness,
 ]);
 
 const session = createSession(db, { host: SEED_HOST, harness: SEED_HARNESS, cwd });
