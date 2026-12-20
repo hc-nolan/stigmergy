@@ -38,6 +38,7 @@ import {
   placeEvent,
   type RelayInfo,
   type RelaySpec,
+  type SessionActivity,
   type SessionId,
   type SessionInfo,
   type SessionStatus,
@@ -47,6 +48,7 @@ import {
   THINKING_LEVELS,
 } from "@stigmergy-dev/protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
+import { activityFromLog, nextActivity } from "./activity.ts";
 import { adoptSessions, startDriver } from "./adopt.ts";
 import { type CardKind, isOpen, type OpenCard, openCards, pruneCards, trackCard } from "./cards.ts";
 import { type CompanionInstallHost, type CompanionRef, Companions } from "./companion.ts";
@@ -105,7 +107,11 @@ const AUTH_PATHS: ReadonlySet<string> = new Set([LOGIN_PATH, CALLBACK_PATH, LOGO
  * directory's name until there is a name to show: a session's own name, activity and model are M2's,
  * and an invented one would be worse than an honest default.
  */
-export function sessionInfoOf(session: SessionRecord, harness: Harness | undefined): SessionInfo {
+export function sessionInfoOf(
+  session: SessionRecord,
+  harness: Harness | undefined,
+  activity?: SessionActivity,
+): SessionInfo {
   return {
     id: session.id,
     host: session.host,
@@ -124,6 +130,7 @@ export function sessionInfoOf(session: SessionRecord, harness: Harness | undefin
     // What the agent says it is running, not what a spawn asked for (ADR 0037).
     ...(session.model === undefined ? {} : { model: session.model }),
     ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+    ...(activity === undefined ? {} : { activity }),
   };
 }
 
@@ -318,6 +325,8 @@ class Hub implements HubServer {
   readonly #startedAt = Date.now();
   /** When each session's current turn began, for the length in a finished notification. */
   readonly #turnStarted = new Map<SessionId, number>();
+  /** What each session's agent is doing right now, from its committed events. */
+  readonly #activity = new Map<SessionId, SessionActivity | undefined>();
   /** Who follows what: the only per-session state here, and it holds no events. */
   readonly #followers = new Map<SessionId, Set<Connection>>();
   /**
@@ -521,6 +530,7 @@ class Hub implements HubServer {
     this.#connections.clear();
     this.#followers.clear();
     this.#pendingCards.clear();
+    this.#activity.clear();
     this.#caughtUp.clear();
     this.#stranded.clear();
     const drivers = [...this.#drivers.values()];
@@ -1346,6 +1356,7 @@ class Hub implements HubServer {
     // A card with no answer keeps a session out of the idle sweep, and is what a desk will sort on.
     this.#caughtUp.add(sessionId);
     this.#trackCards(sessionId, events);
+    const activityChanged = this.#updateActivity(sessionId, events);
     if (live !== undefined) this.#applyLive(sessionId, live);
 
     const before = getSession(this.#db, sessionId);
@@ -1432,6 +1443,7 @@ class Hub implements HubServer {
         void this.#drain(sessionId);
       }
     }
+    if (activityChanged && ended === undefined) this.#broadcastSession(sessionId);
     for (const input of notifications) this.#notify(sessionId, input);
   }
 
@@ -1667,8 +1679,21 @@ class Hub implements HubServer {
   #sessionFrame(session: SessionRecord): HubFrame {
     return {
       type: "session",
-      session: sessionInfoOf(session, this.#registry.get(session.harness)),
+      session: sessionInfoOf(
+        session,
+        this.#registry.get(session.harness),
+        this.#activityOf(session),
+      ),
     };
+  }
+
+  /** The hint for a session the hub has not seen move since it started, rebuilt from the log. */
+  #activityOf(session: SessionRecord): SessionActivity | undefined {
+    if (session.status !== "running") return undefined;
+    if (!this.#activity.has(session.id)) {
+      this.#activity.set(session.id, activityFromLog(this.#db, session.id));
+    }
+    return this.#activity.get(session.id);
   }
 
   /**
@@ -1911,6 +1936,21 @@ class Hub implements HubServer {
     for (const event of events) trackCard(cards, event);
   }
 
+  /** Apply a committed batch to the hint; true when followers need the new one. */
+  #updateActivity(sessionId: SessionId, events: readonly StoredEvent[]): boolean {
+    if (!this.#activity.has(sessionId)) {
+      const seeded = activityFromLog(this.#db, sessionId);
+      this.#activity.set(sessionId, seeded);
+      return seeded !== undefined;
+    }
+    const before = this.#activity.get(sessionId);
+    let activity = before;
+    for (const event of events) activity = nextActivity(activity, event);
+    if (activity === before) return false;
+    this.#activity.set(sessionId, activity);
+    return true;
+  }
+
   /**
    * Whether a command answers a card this session is waiting on. Anything that is not an answer is
    * not this question's business.
@@ -1959,6 +1999,7 @@ class Hub implements HubServer {
         // The relay is already gone, which is the state this was reaching for.
       }
       setSessionStatus(this.#db, session.id, "exited");
+      this.#activity.delete(session.id);
       this.#host.sessionEnded?.(session.id);
       this.#log.append(session.id, {
         type: "notice",

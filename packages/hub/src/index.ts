@@ -5,6 +5,7 @@
 // drivers again after a restart, and the server that pages the log out to a client and takes its
 // commands (ADR 0010).
 
+export * from "./activity.ts";
 export * from "./adopt.ts";
 export * from "./companion.ts";
 export * from "./db.ts";
