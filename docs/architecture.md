@@ -440,7 +440,9 @@ scoped `@stigmergy-dev/*`.
 **CI** (GitHub Actions) runs on every pull request and on `main`: typecheck, lint, unit tests, e2e
 (Playwright against the fakes, in a fresh container as a user with no Stigmergy config), a denylist
 check for personal paths, and CodeQL. Secret scanning and push protection are on at the repository
-level. Releases from tags publish the package and attach the hostd bundles.
+level. Releases are signed annotated tags; a deployment pins a tag and verifies its signature
+([0046](decisions/0046-signed-release-tags.md)). When packages are published, they come from a
+tagged release with npm provenance, and the hostd bundles are attached to the release.
 
 **CD.** A deployment pins a release version and runs one job; hosts follow on their own (§3). Nobody
 pulls inside a checkout that must stay pristine.
