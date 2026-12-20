@@ -271,8 +271,8 @@ The aim is to stop logging into each machine to pull and install things, not to 
 host's desired state.
 
 - **Catalog** (`~/.config/stigmergy/recipes/*.yaml` on the hub): one entry per skill, MCP server,
-  extension, repo or harness. Each entry has `check`, `install` and `update` commands, plus per-harness
-  variants where they differ:
+  extension, repo, harness or runtime. Each entry has `check`, `install` and `update` commands, plus
+  per-harness variants where they differ:
 
   ```yaml
   id: my-extension
@@ -291,9 +291,9 @@ host's desired state.
   ```
 
 - **Per host:** a checklist of catalog entries chosen for that host, each shown as `missing`,
-  `installed` or `behind`. Three actions — `install`, `update`, `update all` — run through hostd
-  `exec` and stream their output into the UI like a job. There is no planner, no diffing and no
-  rollback.
+  `installed` or `behind`, or `unknown` before a check has run or when one never exited. Three
+  actions — `install`, `update`, `update all` — run through hostd `exec` and stream their output into
+  the UI like a job. There is no planner, no diffing and no rollback.
 - A harness's `recipes/` supplies its own install entry and its config locations, so a skill entry can
   say "skill" once and get linked into each harness's skill directory.
 
