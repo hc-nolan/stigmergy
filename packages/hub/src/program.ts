@@ -5,13 +5,12 @@
 // fake host and the fake pi.
 
 import { join } from "node:path";
-import type { HostdClient } from "@stigmergy-dev/hostd";
 import { openDatabase } from "./db.ts";
 import { EventLog } from "./events.ts";
 import type { OidcSettings } from "./oidc.ts";
 import { databasePath } from "./paths.ts";
 import { HarnessRegistry } from "./registry.ts";
-import { createHubServer, type HubServer } from "./server.ts";
+import { createHubServer, type HostConnection, type HubServer } from "./server.ts";
 
 /** The flags the program takes, as parsed from argv (ADR 0026 §1). */
 export interface HubFlags {
@@ -28,6 +27,13 @@ export interface HubFlags {
   idleCloseMinutes?: number;
   /** Sign-in through an OIDC provider. Absent: only a page on this machine gets in. */
   oidc?: OidcSettings;
+  /** Reach hostd over an ssh tunnel instead of spawning a local one. */
+  ssh?: {
+    /** Anything ssh takes as a destination: a ~/.ssh/config alias, or user@host. */
+    destination: string;
+    /** The hostd loopback port on that machine. */
+    hostdPort: number;
+  };
 }
 
 /** What the program started, and the one call that stops it again. */
@@ -38,7 +44,7 @@ export interface StartedHub {
   close(): Promise<void>;
 }
 
-export async function startHub(flags: HubFlags, hostd: HostdClient): Promise<StartedHub> {
+export async function startHub(flags: HubFlags, hostd: HostConnection): Promise<StartedHub> {
   // The default is `databasePath()` (data dir + hub.db); a `--data-dir` names the directory.
   const dbPath = flags.dataDir === undefined ? databasePath() : join(flags.dataDir, "hub.db");
   const db = openDatabase(dbPath);

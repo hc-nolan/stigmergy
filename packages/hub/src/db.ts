@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -151,6 +151,11 @@ const MIGRATIONS: readonly (readonly string[])[] = [
        label text,
        added_at integer not null
      ) strict`,
+  ],
+  [
+    // Events the hub wrote itself — a notice, a card, an injected line — are not the translation of
+    // a raw frame, so re-deriving a tail must keep them; only translated rows are dropped.
+    `alter table event add column hub_authored integer not null default 0`,
   ],
 ];
 

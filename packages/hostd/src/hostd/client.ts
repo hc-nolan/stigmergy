@@ -55,6 +55,8 @@ export class HostdClient {
   >();
   #ids = 0;
   #reply: Promise<HelloReply>;
+  #closed: Promise<void>;
+  #settleClosed: () => void = () => {};
   #welcome: Extract<HelloReply, { type: "welcome" }> | undefined;
 
   constructor(
@@ -68,12 +70,20 @@ export class HostdClient {
     this.#reply = new Promise((resolve) => {
       settle = resolve;
     });
+    this.#closed = new Promise((resolve) => {
+      this.#settleClosed = resolve;
+    });
     void this.#pump(settle);
   }
 
   /** hostd's answer to the hello. */
   get reply(): Promise<HelloReply> {
     return this.#reply;
+  }
+
+  /** Resolves when the connection has ended, whatever ended it: either side closing or a `close()`. */
+  get closed(): Promise<void> {
+    return this.#closed;
   }
 
   /** The version hostd agreed to speak, once it has welcomed us. */
@@ -167,21 +177,25 @@ export class HostdClient {
 
   async #pump(hello: (reply: HelloReply) => void): Promise<void> {
     let welcomed = false;
-    for await (const message of this.connection.messages) {
-      if (!welcomed) {
-        welcomed = true;
-        hello(message as HelloReply);
-        continue;
+    try {
+      for await (const message of this.connection.messages) {
+        if (!welcomed) {
+          welcomed = true;
+          hello(message as HelloReply);
+          continue;
+        }
+        this.#route(message as HostdToHub);
       }
-      this.#route(message as HostdToHub);
+      const closed = new Error("connection closed");
+      for (const request of this.#requests.values()) {
+        request.items.end();
+        request.reject(closed);
+      }
+      this.#requests.clear();
+      if (!welcomed) hello({ type: "refused", error: { code: "failed", message: closed.message } });
+    } finally {
+      this.#settleClosed();
     }
-    const closed = new Error("connection closed");
-    for (const request of this.#requests.values()) {
-      request.items.end();
-      request.reject(closed);
-    }
-    this.#requests.clear();
-    if (!welcomed) hello({ type: "refused", error: { code: "failed", message: closed.message } });
   }
 
   #route(message: HostdToHub): void {

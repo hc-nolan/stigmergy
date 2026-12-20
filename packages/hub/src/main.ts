@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { contentHash } from "@stigmergy-dev/protocol";
-import { connectHostd } from "./host.ts";
+import { connectHostd, connectSshHost, HostLink } from "./host.ts";
 import type { OidcSettings } from "./oidc.ts";
 import { type HubFlags, startHub } from "./program.ts";
 
@@ -20,6 +20,8 @@ const WORKSPACE_HOSTD = resolve(import.meta.dirname, "..", "..", "hostd", "src",
 const WORKSPACE_WEB = resolve(import.meta.dirname, "..", "..", "web", "build");
 /** The environment variable the OIDC client secret is read from. */
 const OIDC_SECRET_ENV = "STIGMERGY_OIDC_CLIENT_SECRET";
+/** The environment variable a remote hostd's token is read from when `--ssh` is used. */
+const HOSTD_TOKEN_ENV = "STIGMERGY_HOSTD_TOKEN";
 
 function parseFlags(argv: string[]): HubFlags {
   const flags: HubFlags = {
@@ -34,6 +36,8 @@ function parseFlags(argv: string[]): HubFlags {
     publicOrigin?: string;
     allowedSubjects: string[];
   } = { allowedSubjects: [] };
+  let sshDestination: string | undefined;
+  let sshHostdPort: number | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
@@ -86,9 +90,26 @@ function parseFlags(argv: string[]): HubFlags {
       case "--public-origin":
         oidc.publicOrigin = take("--public-origin");
         break;
+      case "--ssh":
+        sshDestination = take("--ssh");
+        break;
+      case "--hostd-port": {
+        const port = Number(take("--hostd-port"));
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error("--hostd-port needs a number from 1 to 65535");
+        }
+        sshHostdPort = port;
+        break;
+      }
       default:
         throw new Error(`unknown flag ${flag}`);
     }
+  }
+  if (sshDestination !== undefined) {
+    if (sshHostdPort === undefined) throw new Error("--ssh needs --hostd-port");
+    flags.ssh = { destination: sshDestination, hostdPort: sshHostdPort };
+  } else if (sshHostdPort !== undefined) {
+    throw new Error("--hostd-port is for --ssh");
   }
   const settings = oidcSettings(oidc);
   if (settings !== undefined) flags.oidc = settings;
@@ -135,18 +156,42 @@ function oidcSettings(given: {
 
 async function main(): Promise<void> {
   const flags = parseFlags(process.argv.slice(2));
-  const hostdHash = await contentHash(readFileSync(WORKSPACE_HOSTD));
-  const hostd = await connectHostd({
-    hostdHash,
-    hostdEntry: WORKSPACE_HOSTD,
-  });
-  const { hub, close } = await startHub(flags, hostd);
+  const log = (line: string): void => {
+    process.stderr.write(`hub: ${line}\n`);
+  };
+  let host: HostLink;
+  if (flags.ssh !== undefined) {
+    const token = process.env[HOSTD_TOKEN_ENV];
+    if (token === undefined || token === "") {
+      throw new Error(`--ssh needs the hostd token in ${HOSTD_TOKEN_ENV}`);
+    }
+    host = await connectSshHost({
+      ssh: flags.ssh.destination,
+      port: flags.ssh.hostdPort,
+      token,
+      log,
+    });
+  } else {
+    const hostdHash = await contentHash(readFileSync(WORKSPACE_HOSTD));
+    host = await HostLink.connect({
+      dial: () => connectHostd({ hostdHash, hostdEntry: WORKSPACE_HOSTD }),
+      log,
+    });
+  }
+  let started: Awaited<ReturnType<typeof startHub>>;
+  try {
+    started = await startHub(flags, host);
+  } catch (error) {
+    await host.close();
+    throw error;
+  }
+  const { hub, close } = started;
 
   process.stdout.write(`stigmergy hub: ${hub.url} (host ${flags.host}, web ${flags.webRoot})\n`);
 
   const stop = async (): Promise<void> => {
     await close();
-    hostd.close();
+    await host.close();
     process.exit(0);
   };
   for (const signal of ["SIGINT", "SIGTERM"] as const) {

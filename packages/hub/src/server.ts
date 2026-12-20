@@ -165,6 +165,15 @@ export type HostConnection = RelayReader &
   HostStop &
   CompanionInstallHost;
 
+/** A host connection that says when it has dialled a new connection after the last one ended. */
+interface ReconnectableHost {
+  onReconnect(listener: () => void | Promise<void>): () => void;
+}
+
+function reconnectable(host: HostConnection): host is HostConnection & ReconnectableHost {
+  return typeof (host as { onReconnect?: unknown }).onReconnect === "function";
+}
+
 /** The one write the server makes: a command's frame, or one part of one, for a session's agent. */
 export interface RelayWriter {
   request(
@@ -311,6 +320,10 @@ class Hub implements HubServer {
   readonly #writes = new Map<SessionId, Promise<void>>();
   /** The drivers adoption started, for `close()` to stop. */
   #drivers: Map<SessionId, Driver> = new Map();
+  /** The host link's reconnect listener, while it has one. */
+  #unsubscribeHost: (() => void) | undefined;
+  /** The re-adoption in flight after a host connection came back, if any. */
+  #readopting: Promise<void> | undefined;
   /** What the host reported once at start, which spawn and the harness list read. */
   #inventory: Inventory | undefined;
   /** A mode this hub asked for and has not seen confirmed, by session (ADR 0032). */
@@ -452,6 +465,9 @@ class Hub implements HubServer {
       registry: this.#registry,
       onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
     });
+    if (reconnectable(this.#host)) {
+      this.#unsubscribeHost = this.#host.onReconnect(() => this.#readoptAfterReconnect());
+    }
     // A dropped connection normally closes its socket; a suspended phone or half-open network may
     // not, and a stale `visible: true` would keep suppressing its notifications.
     this.#heartbeat = setInterval(() => {
@@ -486,6 +502,8 @@ class Hub implements HubServer {
   }
 
   async #shut(): Promise<void> {
+    this.#unsubscribeHost?.();
+    this.#unsubscribeHost = undefined;
     if (this.#sweep !== undefined) clearInterval(this.#sweep);
     if (this.#heartbeat !== undefined) clearInterval(this.#heartbeat);
     const listening = new Promise<void>((resolve) => this.http.close(() => resolve()));
@@ -503,6 +521,37 @@ class Hub implements HubServer {
     await Promise.all(drivers.map((driver) => driver.stop()));
     await new Promise<void>((resolve) => this.#wss.close(() => resolve()));
     await listening;
+  }
+
+  /**
+   * After a host connection dropped and came back, adopt the sessions whose driver ended with the
+   * old connection again from the checkpoint each row holds. Drivers that never failed keep
+   * running, so a reconnect starts nothing that was already reading.
+   */
+  #readoptAfterReconnect(): Promise<void> {
+    this.#readopting ??= this.#doReadoptAfterReconnect().finally(() => {
+      this.#readopting = undefined;
+    });
+    return this.#readopting;
+  }
+
+  async #doReadoptAfterReconnect(): Promise<void> {
+    if (this.#closing !== undefined) return;
+    for (const [sessionId, driver] of [...this.#drivers]) {
+      if (driver.failure === undefined) continue;
+      await driver.stop();
+      this.#drivers.delete(sessionId);
+    }
+    if (this.#closing !== undefined) return;
+    const adopted = adoptSessions({
+      db: this.#db,
+      log: this.#log,
+      relay: this.#host,
+      registry: this.#registry,
+      existing: this.#drivers,
+      onCommit: (sessionId, events, live) => this.#onCommit(sessionId, events, live),
+    });
+    for (const [sessionId, driver] of adopted) this.#drivers.set(sessionId, driver);
   }
 
   /** `host:port` as bound, bracketing a v6 address so it can be a URL. */

@@ -119,6 +119,14 @@ describe("adopting the sessions a hub finds", () => {
     await before.get(session.id)?.stop();
     first.close();
 
+    // A hub-authored event that lands after the checkpoint is not part of the translation of the
+    // raw log, so adoption must not drop it with the re-derived tail.
+    const notice = opened.log.append(session.id, {
+      type: "notice",
+      level: "warning",
+      message: "written by the hub",
+    });
+
     // A restarted hub: a fresh connection, a fresh adoption, the same database.
     const second = await HostdClient.open(host.connect());
     const resumed = new Commits();
@@ -156,6 +164,13 @@ describe("adopting the sessions a hub finds", () => {
     expect(whole.events.filter((event) => event.seq <= committed.tail)).toEqual(committed.events);
     expect(whole.events.some((event) => event.seq > committed.tail)).toBe(true);
     expect(whole.events.at(-1)).toMatchObject({ type: "status", status: "idle" });
+    expect(whole.events).toContainEqual({
+      type: "notice",
+      level: "warning",
+      message: "written by the hub",
+      seq: notice.seq,
+      ts: notice.ts,
+    });
     // One operator message and one reply, however many times the log was resumed.
     expect(kinds(whole.events, "message")).toHaveLength(2);
 
