@@ -19,6 +19,26 @@ export interface SessionActivity {
 }
 
 /**
+ * A session's usage over the whole log, folded by the hub from its `usage` events. A field no
+ * report carried is absent, and the cost is the harness's own estimate rather than a bill.
+ */
+export interface SessionUsage {
+  /** Prompt tokens, summed over the log. */
+  input?: number;
+  /** Completion tokens, summed over the log. */
+  output?: number;
+  /** Prompt tokens served from the provider's cache, summed over the log. */
+  cacheRead?: number;
+  /** Prompt tokens written to the provider's cache, summed over the log. */
+  cacheWrite?: number;
+  /**
+   * Estimated cost in USD: the newest running total a harness reported plus the totals a restart
+   * superseded, or the sum of per-event costs when the harness reports no running total.
+   */
+  costUsd?: number;
+}
+
+/**
  * A session as the client sees it. This is live state the hub rewrites wholesale, so it travels
  * as a `session` frame and is never stored as an event.
  */
@@ -64,6 +84,8 @@ export interface SessionInfo {
   idleSince?: number;
   /** The tool, reply or card it is on right now; absent while idle. Derived from the events. */
   activity?: SessionActivity;
+  /** Totals over the whole transcript; absent until the harness has reported usage. */
+  usage?: SessionUsage;
 }
 
 export interface CreateSessionRequest {

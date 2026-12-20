@@ -16,6 +16,7 @@
 //   background       an extension's own message, as one plain string
 //   desk             a dialog only the host's own screen can answer: raised, then answered there a
 //                    moment later, so a client sees both the raised and the closed state
+//   usage            the assistant message reports usage after a pause and the turn stays open
 
 import { writeFileSync } from "node:fs";
 import { runFake } from "../fake-process.ts";
@@ -30,6 +31,9 @@ type Json = Record<string, unknown>;
  */
 /** How long the fake host's "screen" takes to answer its own dialog. */
 const DESK_ANSWER_MS = 700;
+
+/** How long a usage-reporting turn streams before its assistant message ends. */
+const USAGE_PAUSE_MS = 150;
 
 const MARKDOWN_ANSWER = [
   "## What changed",
@@ -285,16 +289,35 @@ function prompt(command: Json): void {
       assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
     });
   }
-  out({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      content: [
-        ...(ponder ? [{ type: "thinking", thinking: "weighing it up" }] : []),
-        { type: "text", text: answer },
-      ],
-    },
-  });
+  const endMessage = (): void => {
+    out({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          ...(ponder ? [{ type: "thinking", thinking: "weighing it up" }] : []),
+          { type: "text", text: answer },
+        ],
+        ...(text.includes("usage")
+          ? {
+              usage: {
+                input: 100,
+                output: 20,
+                cacheRead: 1000,
+                cacheWrite: 50,
+                cost: { total: 0.01 },
+              },
+            }
+          : {}),
+      },
+    });
+  };
+  if (text.includes("usage")) {
+    // A message that reports usage while the turn stays open: no tool call and no agent end follow.
+    setTimeout(endMessage, USAGE_PAUSE_MS);
+    return;
+  }
+  endMessage();
   // A tool call arrives twice: announced with its args here, settled later with none.
   out({
     type: "tool_execution_start",

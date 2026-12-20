@@ -435,3 +435,83 @@ describe("searching", () => {
     db.close();
   });
 });
+
+describe("usage totals", () => {
+  it("sums every token field the log's usage events carried", () => {
+    const { log, session, db } = fresh();
+    expect(log.usageTotals(session.id)).toBeUndefined();
+    log.append(session.id, {
+      type: "usage",
+      input: 2,
+      output: 19,
+      cacheRead: 18570,
+      cacheWrite: 0,
+    });
+    log.append(session.id, { type: "usage", input: 4, output: 8, cacheRead: 10, cacheWrite: 30 });
+    expect(log.usageTotals(session.id)).toEqual({
+      input: 6,
+      output: 27,
+      cacheRead: 18580,
+      cacheWrite: 30,
+    });
+    db.close();
+  });
+
+  it("takes the newest running cost when a harness reports one", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", sessionCostUsd: 0.1459 });
+    log.append(session.id, { type: "usage", input: 2, output: 4, sessionCostUsd: 0.2019 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 2, output: 4, costUsd: 0.2019 });
+    db.close();
+  });
+
+  it("keeps the spend from before a harness restart when the running total drops", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", input: 10, sessionCostUsd: 0.5 });
+    log.append(session.id, { type: "usage", input: 3, sessionCostUsd: 0.1 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 13, costUsd: 0.6 });
+
+    // A second restart adds to what the earlier processes spent rather than replacing it.
+    log.append(session.id, { type: "usage", input: 1, sessionCostUsd: 0.05 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 14, costUsd: 0.65 });
+    db.close();
+  });
+
+  it("sums per-event costs when the harness reports no running total", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", input: 10, output: 2, costUsd: 0.002 });
+    log.append(session.id, { type: "usage", input: 11, output: 3, costUsd: 0.004 });
+    expect(log.usageTotals(session.id)).toEqual({
+      input: 21,
+      output: 5,
+      costUsd: 0.006,
+    });
+    db.close();
+  });
+
+  it("keeps the running total when a later report carries only a per-event cost", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", costUsd: 0.004 });
+    log.append(session.id, { type: "usage", sessionCostUsd: 0.2 });
+    log.append(session.id, { type: "usage", costUsd: 0.01 });
+    expect(log.usageTotals(session.id)?.costUsd).toBe(0.2);
+    db.close();
+  });
+
+  it("leaves out a token field no report carried", () => {
+    const { log, session, db } = fresh();
+    log.append(session.id, { type: "usage", input: 5 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 5 });
+    db.close();
+  });
+
+  it("keeps each session's totals to itself", () => {
+    const { log, session, db } = fresh();
+    const other = createSession(db, { host: "box", harness: "pi", cwd: "/other" });
+    log.append(session.id, { type: "usage", input: 10 });
+    log.append(other.id, { type: "usage", input: 3 });
+    expect(log.usageTotals(session.id)).toEqual({ input: 10 });
+    expect(log.usageTotals(other.id)).toEqual({ input: 3 });
+    db.close();
+  });
+});

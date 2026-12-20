@@ -795,6 +795,56 @@ describe("the session frames", () => {
     );
     expect(wire.of("session").at(-1)?.session.activity).toBe(undefined);
   }, 30_000);
+
+  it("sends the session's whole-log usage totals on the session frame", async () => {
+    const opened = await open({
+      spawn: false,
+      seeded: [
+        {
+          type: "usage",
+          input: 2,
+          output: 19,
+          cacheRead: 18570,
+          cacheWrite: 0,
+          sessionCostUsd: 0.1459,
+        },
+        {
+          type: "usage",
+          input: 4,
+          output: 8,
+          cacheRead: 100,
+          cacheWrite: 20,
+          sessionCostUsd: 0.2019,
+        },
+      ],
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    expect(wire.of("session").at(-1)?.session.usage).toEqual({
+      input: 6,
+      output: 27,
+      cacheRead: 18670,
+      cacheWrite: 20,
+      costUsd: 0.2019,
+    });
+  });
+
+  it("sends a new session frame when a usage event lands mid-turn", async () => {
+    const opened = await open();
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2, "usage");
+    await untilEvent(wire, (event) => event.type === "usage");
+    // No status event or tool call follows: the usage event alone has to move the frame.
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.usage !== undefined),
+    );
+    expect(wire.of("session").at(-1)?.session.usage).toEqual({
+      input: 100,
+      output: 20,
+      cacheRead: 1000,
+      cacheWrite: 50,
+      costUsd: 0.01,
+    });
+  }, 30_000);
 });
 
 describe("the drivers", () => {
@@ -1723,6 +1773,11 @@ describe("a harness with a companion", () => {
           frame.type === "event" && frame.event.type === "status" && frame.event.status === "idle",
       ),
     );
+    // The turn's end brings a session frame whose usage totals include the result just reported.
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "session" && frame.session.usage !== undefined),
+    );
+    expect(wire.of("session").at(-1)?.session.usage).toEqual({ input: 10, output: 5, costUsd: 0 });
     expect(getSession(opened.db, sessionId)?.harness).toBe("claude");
   }, 30_000);
 

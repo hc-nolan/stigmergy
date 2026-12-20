@@ -42,6 +42,7 @@ import {
   type SessionId,
   type SessionInfo,
   type SessionStatus,
+  type SessionUsage,
   type SpawnContext,
   type SpawnRequest,
   type StoredEvent,
@@ -119,6 +120,7 @@ export function sessionInfoOf(
   session: SessionRecord,
   harness: Harness | undefined,
   activity?: SessionActivity,
+  usage?: SessionUsage,
 ): SessionInfo {
   return {
     id: session.id,
@@ -139,6 +141,7 @@ export function sessionInfoOf(
     ...(session.model === undefined ? {} : { model: session.model }),
     ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
     ...(activity === undefined ? {} : { activity }),
+    ...(usage === undefined ? {} : { usage }),
   };
 }
 
@@ -1379,6 +1382,7 @@ class Hub implements HubServer {
     const notifications: Omit<NotifyInput, "watchingAnywhere">[] = [];
     let ended: SessionStatus | undefined;
     let mode: string | undefined;
+    let usageChanged = false;
     let previous = before?.status;
     for (const event of events) {
       const previousStatus = previous ?? before?.status ?? "idle";
@@ -1417,6 +1421,8 @@ class Hub implements HubServer {
         previous = event.status;
       } else if (event.type === "mode") {
         mode = event.mode;
+      } else if (event.type === "usage") {
+        usageChanged = true;
       } else if (
         before !== undefined &&
         (event.type === "permission" || event.type === "question")
@@ -1455,7 +1461,9 @@ class Hub implements HubServer {
         void this.#drain(sessionId);
       }
     }
-    if (activityChanged && ended === undefined) this.#broadcastSession(sessionId);
+    if ((activityChanged || usageChanged) && ended === undefined) {
+      this.#broadcastSession(sessionId);
+    }
     for (const input of notifications) this.#notify(sessionId, input);
   }
 
@@ -1695,6 +1703,7 @@ class Hub implements HubServer {
         session,
         this.#registry.get(session.harness),
         this.#activityOf(session),
+        this.#log.usageTotals(session.id),
       ),
     };
   }

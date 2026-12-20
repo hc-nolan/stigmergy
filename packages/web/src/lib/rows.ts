@@ -283,39 +283,17 @@ export function buildRows(events: readonly StoredEvent[]): Row[] {
   return rows.filter((row) => !dropped.has(row.key));
 }
 
-type UsageRow = Extract<Row, { type: "usage" }>;
-
-/** The newest usage figures the agent reported, as the details rail shows them. */
-export interface LatestUsage {
-  /** The newest usage report: one turn's or one message's tokens, as the harness counts them. */
-  last?: UsageRow;
-  /** The session's running cost from the newest report that carried one. */
-  sessionUsd?: number;
-  /** The newest context window reading. */
-  context?: { used: number; window: number };
-}
-
 /**
- * The newest of each usage figure among `rows`. Each is a value the agent reported, read as it
- * came: nothing is summed, because a client only holds the pages it has read.
+ * The newest context window reading among `rows`, or `undefined` when none reported one. It is a
+ * reading rather than a sum, so the newest page holds it; the session's usage totals come from
+ * the hub, which has the whole log.
  */
-export function latestUsage(rows: readonly Row[]): LatestUsage {
-  const found: LatestUsage = {};
+export function latestContext(rows: readonly Row[]): { used: number; window: number } | undefined {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
-    if (row?.type === "usage") {
-      found.last ??= row;
-      if (found.sessionUsd === undefined && row.sessionUsd !== undefined) {
-        found.sessionUsd = row.sessionUsd;
-      }
-    } else if (row?.type === "context") {
-      found.context ??= { used: row.used, window: row.window };
-    }
-    if (found.last !== undefined && found.sessionUsd !== undefined && found.context !== undefined) {
-      break;
-    }
+    if (row?.type === "context") return { used: row.used, window: row.window };
   }
-  return found;
+  return undefined;
 }
 
 /** What a tool event says about the call, without the fields its first event already carried. */

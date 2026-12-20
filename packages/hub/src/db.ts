@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -182,6 +182,11 @@ const MIGRATIONS: readonly (readonly string[])[] = [
        primary key (host, recipe_id, action, position),
        foreign key (host, recipe_id) references host_recipe (host, recipe_id) on delete cascade
      ) strict`,
+  ],
+  [
+    // A session's usage totals are read on every session frame it broadcasts, so the fold finds
+    // the session's usage rows by kind instead of scanning its whole transcript.
+    `create index event_kind on event (session_id, kind, seq)`,
   ],
 ];
 
