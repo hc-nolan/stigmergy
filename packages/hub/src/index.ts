@@ -19,6 +19,7 @@ export * from "./oidc.ts";
 export * from "./paths.ts";
 export * from "./push.ts";
 export * from "./queue.ts";
+export * from "./recipes.ts";
 export * from "./redact.ts";
 export * from "./registry.ts";
 export * from "./server.ts";

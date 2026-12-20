@@ -13,6 +13,17 @@ export function dataDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.HOME ?? ".", ".local", "share", "stigmergy");
 }
 
+/** `$XDG_CONFIG_HOME/stigmergy`, or `~/.config/stigmergy` when it is unset. */
+export function configDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "stigmergy");
+  return join(env.HOME ?? ".", ".config", "stigmergy");
+}
+
+/** The recipe catalog: one or more YAML entries per file, kept by the deployment repository. */
+export function recipesDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(configDir(env), "recipes");
+}
+
 /** The hub's database: the transcript, sessions and (later) work items. */
 export function databasePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(dataDir(env), "hub.db");

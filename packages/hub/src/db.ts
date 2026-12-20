@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 export type Database = DatabaseSync;
 
 /** The schema version this build expects. A file at a lower version is migrated on open. */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /**
  * One migration per version, applied in order. Each runs in its own transaction, so a failed
@@ -156,6 +156,32 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     // Events the hub wrote itself — a notice, a card, an injected line — are not the translation of
     // a raw frame, so re-deriving a tail must keep them; only translated rows are dropped.
     `alter table event add column hub_authored integer not null default 0`,
+  ],
+  [
+    // The per-host checklist of config recipes, and the last install or update steps that finished.
+    // Durable so which recipes a host has, what its last check found and where a run got to all
+    // survive a hub restart.
+    `create table host_recipe (
+       host text not null,
+       recipe_id text not null,
+       status text not null default 'unknown',
+       local_output text,
+       remote_output text,
+       checked_at integer,
+       primary key (host, recipe_id)
+     ) strict`,
+    `create table host_recipe_step (
+       host text not null,
+       recipe_id text not null,
+       action text not null,
+       position integer not null,
+       command text not null,
+       state text not null,
+       exit_code integer,
+       finished_at integer not null,
+       primary key (host, recipe_id, action, position),
+       foreign key (host, recipe_id) references host_recipe (host, recipe_id) on delete cascade
+     ) strict`,
   ],
 ];
 
