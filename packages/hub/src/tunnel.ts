@@ -216,9 +216,10 @@ export class SshTunnel {
       // Fail the start instead of leaving a tunnel that forwards nothing.
       "-o",
       "ExitOnForwardFailure=yes",
-      // First contact adds an unknown host key rather than failing on a prompt nobody can answer.
+      // The hostd token travels inside this tunnel, so an unknown or changed host key must fail
+      // the start rather than be trusted on first contact or accepted as a new host.
       "-o",
-      "StrictHostKeyChecking=accept-new",
+      "StrictHostKeyChecking=yes",
       "-o",
       "ServerAliveInterval=15",
       "-o",

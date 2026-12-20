@@ -109,7 +109,8 @@ describe("SshTunnel", () => {
     expect(argv).toContain("-T");
     expect(argv).toContain("BatchMode=yes");
     expect(argv).toContain("ExitOnForwardFailure=yes");
-    expect(argv).toContain("StrictHostKeyChecking=accept-new");
+    expect(argv).toContain("StrictHostKeyChecking=yes");
+    expect(argv).not.toContain("StrictHostKeyChecking=accept-new");
     expect(argv).toContain("ServerAliveInterval=15");
     expect(argv).toContain("ServerAliveCountMax=3");
     expect(argv).toContain("ConnectTimeout=8");
