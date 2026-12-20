@@ -2,6 +2,7 @@
 // `-R` forward into a loopback TCP proxy on this machine, so a tunnel can be driven end to end with
 // no remote host and no key. Each start appends `{argv, pid}` to `FAKE_SSH_RECORD` when that is set.
 
+import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { FAKE_SSH_DEFAULT_KEX, FAKE_SSH_ENV } from "./env.ts";
@@ -37,6 +38,7 @@ function parseForward(value: string): Forward | undefined {
 }
 
 const forwards: Forward[] = [];
+const positionals: string[] = [];
 const takesValue = new Set([
   "-b",
   "-c",
@@ -74,12 +76,38 @@ for (let index = 0; index < argv.length; index += 1) {
   }
   if (takesValue.has(arg)) {
     index += 1;
+    continue;
   }
+  if (arg.startsWith("-")) continue;
+  positionals.push(arg);
 }
 
 const record = process.env[FAKE_SSH_ENV.record];
 if (record !== undefined && record !== "") {
   appendFileSync(record, `${JSON.stringify({ argv, pid: process.pid })}\n`);
+}
+
+// A remote command: run it locally with this process's environment, as the fake host is this machine.
+const destination = positionals[0];
+const command = positionals.slice(1);
+if (destination !== undefined && command.length > 0) {
+  const child = spawn("/bin/sh", ["-c", command.join(" ")], {
+    stdio: "inherit",
+    env: process.env,
+  });
+  const stop = (signal: NodeJS.Signals): void => {
+    child.kill(signal);
+  };
+  process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("SIGINT", () => stop("SIGINT"));
+  const code = await new Promise<number | null>((resolve) => {
+    child.once("exit", (exitCode) => resolve(exitCode));
+    child.once("error", (error) => {
+      process.stderr.write(`fake ssh: could not run command: ${error.message}\n`);
+      resolve(255);
+    });
+  });
+  process.exit(code ?? 1);
 }
 
 const servers: Server[] = [];

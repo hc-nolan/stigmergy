@@ -430,11 +430,12 @@ packages/
 
 **Build.** hostd and each harness's `host/` companion are bundled to single files whose content hash
 is their version (§3), and the hash is computed by whoever ships them rather than written into a file
-name ([0033](decisions/0033-a-bundle-keeps-its-build-name.md)): `pnpm build:companions` writes
-`packages/harnesses/claude/dist/claude.mjs`, and the hub installs those bytes on the host under
-`companions/claude-<hash>.mjs`. The web is a static build served by the hub. The hub ships as an npm
-package (`@stigmergy-dev/cli`, bin `stigmergy`) plus a tarball. Workspace packages are scoped
-`@stigmergy-dev/*`.
+name ([0033](decisions/0033-a-bundle-keeps-its-build-name.md)): `pnpm build:hostd` writes
+`packages/hostd/dist/hostd.mjs` and `pnpm build:companions` writes
+`packages/harnesses/claude/dist/claude.mjs`. The hub installs hostd under `hostd-<hash>.mjs` and a
+companion under `companions/claude-<hash>.mjs`. The web is a static build served by the hub. The hub
+ships as an npm package (`@stigmergy-dev/cli`, bin `stigmergy`) plus a tarball. Workspace packages are
+scoped `@stigmergy-dev/*`.
 
 **CI** (GitHub Actions) runs on every pull request and on `main`: typecheck, lint, unit tests, e2e
 (Playwright against the fakes, in a fresh container as a user with no Stigmergy config), a denylist

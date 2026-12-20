@@ -19,7 +19,15 @@ import {
   type PendingRequest,
   readHostdDescriptor,
 } from "@stigmergy-dev/hostd";
-import type { HostdOp, HostdParams, HostdResult, HostdStreamItem } from "@stigmergy-dev/protocol";
+import type {
+  ContentHash,
+  HostdOp,
+  HostdParams,
+  HostdResult,
+  HostdStreamItem,
+  RelayInfo,
+  SessionId,
+} from "@stigmergy-dev/protocol";
 import { SshTunnel } from "./tunnel.ts";
 
 /** How long one dial may take: the TCP connect and the hello reply, together. */
@@ -132,6 +140,7 @@ export class HostLink {
   readonly #listeners = new Set<ReconnectListener>();
   #client: HostdClient | undefined;
   #protocolVersion: number | undefined;
+  #hostdHash: ContentHash | undefined;
   #closed = false;
   #disposing: Promise<void> | undefined;
 
@@ -151,6 +160,11 @@ export class HostLink {
   /** The protocol version of the current connection, or the last one that answered. */
   get protocolVersion(): number | undefined {
     return this.#client?.protocolVersion ?? this.#protocolVersion;
+  }
+
+  /** The content hash of the hostd bundle this link talks to. */
+  get hostdHash(): ContentHash | undefined {
+    return this.#client?.hostdHash ?? this.#hostdHash;
   }
 
   /** True while a connection is up and welcomed. */
@@ -192,6 +206,7 @@ export class HostLink {
   #adopt(client: HostdClient): void {
     this.#client = client;
     this.#protocolVersion = client.protocolVersion ?? this.#protocolVersion;
+    this.#hostdHash = client.hostdHash ?? this.#hostdHash;
   }
 
   #log(line: string): void {
@@ -289,6 +304,207 @@ export async function connectSshHost(options: SshHostOptions): Promise<HostLink>
     await tunnel.stop();
     throw error;
   }
+}
+
+/** A hostd connection the router can keep or retire, with what it is. */
+export interface RoutableHost {
+  readonly protocolVersion: number | undefined;
+  readonly hostdHash: ContentHash | undefined;
+  request<Op extends HostdOp>(op: Op, params: HostdParams<Op>): HostLinkResponse<Op>;
+  close(): Promise<void> | void;
+  onReconnect?(listener: () => void | Promise<void>): () => void;
+}
+
+export interface HostRouterOptions {
+  current: RoutableHost;
+  older?: readonly RoutableHost[];
+  log?: (line: string) => void;
+}
+
+interface LinkState {
+  host: RoutableHost;
+  current: boolean;
+  sessions: Set<SessionId>;
+  unsubscribe: (() => void) | undefined;
+}
+
+/**
+ * The hub's links to the hostds of one machine. New sessions go to the current hostd; a session
+ * spawned by an older hostd keeps being read, written and stopped through that hostd until it ends.
+ * When its last session ends, an older link is closed so the daemon it points at can drain.
+ */
+export class HostRouter {
+  readonly #states = new Set<LinkState>();
+  readonly #owner = new Map<SessionId, LinkState>();
+  readonly #sessionProtocols = new Map<SessionId, number>();
+  readonly #listeners = new Set<() => void | Promise<void>>();
+  readonly #log: (line: string) => void;
+  #current: LinkState;
+  #closing = false;
+
+  constructor(options: HostRouterOptions) {
+    this.#log = options.log ?? (() => {});
+    this.#current = this.#add(options.current, true);
+    for (const host of options.older ?? []) this.#add(host, false);
+  }
+
+  /** The current hostd's hash. */
+  get hostdHash(): ContentHash | undefined {
+    return this.#current.host.hostdHash;
+  }
+
+  /** The current hostd's protocol version. */
+  get protocolVersion(): number | undefined {
+    return this.#current.host.protocolVersion;
+  }
+
+  /** The protocol version the session's own hostd speaks, or the current one's when unknown. */
+  protocolVersionFor(sessionId: SessionId): number | undefined {
+    return (
+      this.#sessionProtocols.get(sessionId) ??
+      (this.#owner.get(sessionId) ?? this.#current).host.protocolVersion
+    );
+  }
+
+  /** Make a newly connected hostd current for new sessions, keeping older ones for their sessions. */
+  setCurrent(host: RoutableHost): void {
+    const previous = this.#current;
+    const next = this.#add(host, true);
+    previous.current = false;
+    this.#current = next;
+    this.#retireIfUnused(previous);
+  }
+
+  /** Told when any link has dialled again after a drop. Unsubscribe with the return. */
+  onReconnect(listener: () => void | Promise<void>): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /**
+   * Map live relays to the hostd link that owns them, using each hostd's own `relay.list`. The
+   * hostd hash in a relay descriptor says which hostd spawned the relay; a finished log falls back
+   * to the current link, which still serves it.
+   */
+  async bindSessions(): Promise<void> {
+    for (const state of [...this.#states]) {
+      let relays: RelayInfo[];
+      try {
+        relays = await this.#listRelays(state);
+      } catch (error) {
+        this.#log(
+          `could not list relays through hostd ${state.host.hostdHash ?? "unknown"}: ${describe(error)}`,
+        );
+        continue;
+      }
+      for (const relay of relays) {
+        this.#sessionProtocols.set(relay.sessionId, relay.protocolVersion);
+        if (state.host.hostdHash !== undefined && relay.hostdHash !== state.host.hostdHash)
+          continue;
+        if (this.#owner.has(relay.sessionId)) continue;
+        this.#owner.set(relay.sessionId, state);
+        state.sessions.add(relay.sessionId);
+      }
+    }
+    for (const state of [...this.#states]) this.#retireIfUnused(state);
+  }
+
+  /** A session has exited or been stopped: its link has no reason to serve it again. */
+  sessionEnded(sessionId: SessionId): void {
+    this.#sessionProtocols.delete(sessionId);
+    const state = this.#owner.get(sessionId);
+    if (state === undefined) return;
+    this.#owner.delete(sessionId);
+    state.sessions.delete(sessionId);
+    this.#retireIfUnused(state);
+  }
+
+  request<Op extends HostdOp>(op: Op, params: HostdParams<Op>): HostLinkResponse<Op> {
+    const sessionId = sessionIdOf(params);
+    const state =
+      op === "relay.spawn"
+        ? this.#current
+        : ((sessionId === undefined ? undefined : this.#owner.get(sessionId)) ?? this.#current);
+    const pending = state.host.request(op, params);
+    if (op !== "relay.spawn" || sessionId === undefined) return pending;
+    const result = pending.result.then(
+      (info) => {
+        this.#owner.set(sessionId, state);
+        state.sessions.add(sessionId);
+        this.#sessionProtocols.set(sessionId, (info as RelayInfo).protocolVersion);
+        return info;
+      },
+      (error: unknown) => {
+        throw error;
+      },
+    );
+    return { ...pending, result } as HostLinkResponse<Op>;
+  }
+
+  async close(): Promise<void> {
+    if (this.#closing) return;
+    this.#closing = true;
+    this.#listeners.clear();
+    const states = [...this.#states];
+    this.#states.clear();
+    this.#owner.clear();
+    this.#sessionProtocols.clear();
+    await Promise.all(
+      states.map(async (state) => {
+        state.unsubscribe?.();
+        state.unsubscribe = undefined;
+        try {
+          await state.host.close();
+        } catch (error) {
+          this.#log(`could not close hostd link: ${describe(error)}`);
+        }
+      }),
+    );
+  }
+
+  #add(host: RoutableHost, current: boolean): LinkState {
+    const state: LinkState = { host, current, sessions: new Set(), unsubscribe: undefined };
+    this.#states.add(state);
+    if (host.onReconnect !== undefined) {
+      state.unsubscribe = host.onReconnect(() => {
+        for (const listener of [...this.#listeners]) {
+          try {
+            const outcome = listener();
+            if (outcome !== undefined) {
+              void Promise.resolve(outcome).catch((error) =>
+                this.#log(`host reconnect listener failed: ${describe(error)}`),
+              );
+            }
+          } catch (error) {
+            this.#log(`host reconnect listener failed: ${describe(error)}`);
+          }
+        }
+      });
+    }
+    return state;
+  }
+
+  #retireIfUnused(state: LinkState): void {
+    if (state.current || state.sessions.size > 0 || !this.#states.has(state)) return;
+    this.#states.delete(state);
+    state.unsubscribe?.();
+    state.unsubscribe = undefined;
+    void Promise.resolve(state.host.close()).catch((error) =>
+      this.#log(`could not retire old hostd link: ${describe(error)}`),
+    );
+  }
+
+  async #listRelays(state: LinkState): Promise<RelayInfo[]> {
+    return await state.host.request("relay.list", {}).result;
+  }
+}
+
+function sessionIdOf(params: unknown): SessionId | undefined {
+  if (typeof params !== "object" || params === null) return undefined;
+  const value = (params as { sessionId?: unknown }).sessionId;
+  return typeof value === "string" ? (value as SessionId) : undefined;
 }
 
 function sleepUnref(ms: number): Promise<void> {

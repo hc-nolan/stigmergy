@@ -31,8 +31,6 @@ export interface HubFlags {
   ssh?: {
     /** Anything ssh takes as a destination: a ~/.ssh/config alias, or user@host. */
     destination: string;
-    /** The hostd loopback port on that machine. */
-    hostdPort: number;
   };
 }
 

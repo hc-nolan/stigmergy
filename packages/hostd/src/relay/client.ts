@@ -87,6 +87,12 @@ export class RelayClient {
     more?: boolean,
     unlogged?: boolean,
   ): Promise<number> {
+    if (this.#protocolVersion < 2 && (more === true || unlogged === true)) {
+      throw new HostdFailure(
+        "unsupported-version",
+        `the relay speaks protocol ${this.#protocolVersion} and cannot take ${unlogged ? "an unlogged" : "a split"} frame`,
+      );
+    }
     const { offset } = await this.#request("input", {
       frame,
       ...(encoding ? { encoding } : {}),
