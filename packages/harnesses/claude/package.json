@@ -16,7 +16,7 @@
   "devDependencies": {
     "@stigmergy-dev/testing": "workspace:*",
     "@types/node": "^26.6.12",
-    "tsdown": "^0.23.10",
+    "tsdown": "^0.23.11",
     "vitest": "5.1.2"
   },
   "dependencies": {
