@@ -152,6 +152,15 @@ export function getSession(db: Database, id: SessionId): SessionRecord | undefin
   return row === undefined ? undefined : toRecord(row);
 }
 
+/**
+ * Remove a session row for good. Foreign keys cascade its queue and events, and the event's delete
+ * trigger removes its search entries in the same statement.
+ */
+export function deleteSession(db: Database, id: SessionId): boolean {
+  const result = db.prepare("delete from session where id = ?").run(id);
+  return Number(result.changes) > 0;
+}
+
 /** How many sessions a list returns when the caller says nothing, and the most it may ask for. */
 export const LIST_LIMIT = 500;
 export const MAX_LIST = 1000;

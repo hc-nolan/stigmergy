@@ -53,6 +53,7 @@ A decision changes through a new record that supersedes the old one, not by edit
 | [0046](0046-signed-release-tags.md)                        | Releases are signed annotated tags, and a deploy verifies the tag it pins                    |
 | [0047](0047-session-usage-totals-from-the-log.md)          | Session usage totals come from the log, folded by the hub                                    |
 | [0048](0048-closing-a-session-from-the-client.md)          | Closing a session from the client stops its agent                                            |
+| [0049](0049-deleting-a-session.md)                         | Deleting a session removes its row, transcript, queue and host raw log                       |
 
 New records copy this shape:
 

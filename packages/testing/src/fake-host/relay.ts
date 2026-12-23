@@ -2,7 +2,15 @@
 // process rather than detached, so it lives as long as its FakeHost, not across one.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { dataBytes, isBase64, LineSplitter, partBytes, toParts } from "@stigmergy-dev/hostd";
 import {
@@ -36,6 +44,7 @@ export class FakeRelay {
   readonly #options: RelayOptions;
   readonly #startedAt = Date.now();
   readonly #fd: number;
+  #closed = false;
   #child: ChildProcess | undefined;
   #size = 0;
   /** Every offset a record starts at, plus the end: the only valid `after` values. */
@@ -222,6 +231,21 @@ export class FakeRelay {
       await this.#exited;
     }
     this.#listeners.clear();
+    this.#close();
+  }
+
+  /** Close the log and remove it, once the agent has ended. False when there was no file. */
+  remove(): boolean {
+    this.#listeners.clear();
+    this.#close();
+    if (!existsSync(this.logPath)) return false;
+    unlinkSync(this.logPath);
+    return true;
+  }
+
+  #close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
     closeSync(this.#fd);
   }
 

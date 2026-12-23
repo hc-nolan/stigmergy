@@ -10,6 +10,7 @@ import {
   type HubFrame,
   MAX_RECORD_BYTES,
   mintSessionId,
+  PROTOCOL_VERSION,
   type RawRecord,
   type SessionEvent,
   type SessionId,
@@ -98,6 +99,8 @@ interface OpenOptions {
   holdReads?: Promise<void>;
   /** The protocol versions the fake hostd speaks. Absent: the current one. */
   hostVersions?: number[];
+  /** Wrap the fake hostd connection before the hub sees it, to hold or fail one operation. */
+  wrapHost?: (client: HostdClient) => HostdClient;
   /** Push delivery overrides for the hub's push service. */
   push?: Partial<Omit<PushServiceOptions, "db" | "keysFile">>;
 }
@@ -153,6 +156,61 @@ function heldReads(client: HostdClient, gate: Promise<void>): HostdClient {
 }
 
 /**
+ * A proxy over the fake host's request method. Every other property and method is read through
+ * to the real client. `handle` receives the next call as a thunk.
+ */
+function intercepted(
+  client: HostdClient,
+  handle: (op: string, params: Record<string, unknown>, next: () => unknown) => unknown,
+): HostdClient {
+  return new Proxy(client, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (key !== "request" || typeof value !== "function") {
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return (op: string, params: Record<string, unknown>) =>
+        handle(op, params, () => value.call(target, op, params));
+    },
+  }) as HostdClient;
+}
+
+type Pending = {
+  items: AsyncIterable<unknown>;
+  result: Promise<unknown>;
+  cancel(): void;
+};
+
+/** Hold one hostd operation until `gate` settles, then send it to the fake host. */
+function heldOp(client: HostdClient, held: string, gate: Promise<void>): HostdClient {
+  return intercepted(client, (op, _params, next) => {
+    if (op !== held) return next();
+    const pending = gate.then(() => next() as Pending);
+    return {
+      id: 0,
+      items: (async function* () {
+        const inner = await pending;
+        yield* inner.items;
+      })(),
+      result: pending.then((inner) => inner.result),
+      cancel() {
+        void pending.then((inner) => inner.cancel());
+      },
+    };
+  });
+}
+
+/** Fail `relay.delete` while `shouldFail` is true, leaving the fake host untouched. */
+function failingDelete(client: HostdClient, shouldFail: () => boolean): HostdClient {
+  return intercepted(client, (op, _params, next) => {
+    if (op !== "relay.delete" || !shouldFail()) return next();
+    const result = Promise.reject(new Error("the host could not delete the log"));
+    result.catch(() => {});
+    return { id: 0, items: (async function* () {})(), result, cancel: () => {} };
+  });
+}
+
+/**
  * pi with a terminal's capability and a keystroke frame, standing in for a terminal harness: what
  * is under test is the hub's handling of `terminal`, not what the agent does with the keys.
  */
@@ -200,7 +258,14 @@ async function open(options: OpenOptions = {}): Promise<Fixture> {
   const hub = await createHubServer({
     db,
     log,
-    host: options.holdReads === undefined ? client : heldReads(client, options.holdReads),
+    host:
+      options.wrapHost === undefined
+        ? options.holdReads === undefined
+          ? client
+          : heldReads(client, options.holdReads)
+        : options.wrapHost(
+            options.holdReads === undefined ? client : heldReads(client, options.holdReads),
+          ),
     registry: options.registry ?? new HarnessRegistry(),
     hostName: "box",
     push,
@@ -603,24 +668,18 @@ describe("taking a command", () => {
     expect(readFileSync(opened.host.logPath(opened.session.id), "utf8")).not.toContain("hunter2");
   }, 30_000);
 
-  it("neither offers nor spawns a terminal on a hostd that would log its keystrokes", async () => {
+  it("offers a terminal on the previous-protocol hostd that already takes unlogged input", async () => {
     const opened = await open({
       registry: new HarnessRegistry([terminalPi]),
-      hostVersions: [1],
+      hostVersions: [PROTOCOL_VERSION - 1],
       spawn: false,
     });
-    expect(opened.client.protocolVersion).toBe(1);
+    expect(opened.client.protocolVersion).toBe(PROTOCOL_VERSION - 1);
     const wire = await connect(opened.hub);
     await wire.until((frames) => frames.some((frame) => frame.type === "harnesses"));
     expect(wire.of("harnesses")[0]?.items).toContainEqual(
-      expect.objectContaining({ name: "pi", installed: false }),
+      expect.objectContaining({ name: "pi", installed: true }),
     );
-
-    wire.send({ type: "spawn", id: 1, harness: "pi", cwd: opened.iso.home });
-    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 1));
-    expect(wire.of("error")[0]).toMatchObject({
-      error: { code: "unsupported", message: expect.stringContaining("protocol 1") },
-    });
   }, 30_000);
 
   it("answers a reused id as a bad request, and drops a message it cannot read", async () => {
@@ -1212,6 +1271,238 @@ describe("closing a session from the client", () => {
   });
 });
 
+describe("deleting a session from the client", () => {
+  it("stops its agent and removes the row, events, search entries, queue and raw log", async () => {
+    // No harness capabilities at all: deleting is the hub's own and asks nothing of the harness.
+    const opened = await open({
+      registry: new HarnessRegistry([{ ...piHarness, capabilities: [] }]),
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    const observer = await connect(opened.hub);
+    await observer.until((frames) => frames.some((frame) => frame.type === "session"));
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "later" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    expect(existsSync(opened.host.logPath(opened.session.id))).toBe(true);
+
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until(
+      (frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 4) &&
+        frames.some((frame) => frame.type === "removed" && frame.sessionId === opened.session.id),
+    );
+    await observer.until((frames) =>
+      frames.some((frame) => frame.type === "removed" && frame.sessionId === opened.session.id),
+    );
+
+    expect(getSession(opened.db, opened.session.id)).toBeUndefined();
+    const count = (table: string): number =>
+      (
+        opened.db
+          .prepare(`select count(*) as count from ${table} where session_id = ?`)
+          .get(opened.session.id) as { count: number }
+      ).count;
+    expect(count("event")).toBe(0);
+    expect(count("event_fts")).toBe(0);
+    expect(count("queue_item")).toBe(0);
+    expect(listQueue(opened.db, opened.session.id)).toEqual([]);
+    expect(opened.hub.drivers.has(opened.session.id)).toBe(false);
+    expect(opened.host.relay(opened.session.id)).toBeUndefined();
+    expect(existsSync(opened.host.logPath(opened.session.id))).toBe(false);
+  }, 30_000);
+
+  it("deletes an exited session without stopping a relay", async () => {
+    const opened = await open({
+      spawn: false,
+      seeded: [{ type: "notice", level: "info", message: "hello" }],
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    const count = (table: string): number =>
+      (
+        opened.db
+          .prepare(`select count(*) as count from ${table} where session_id = ?`)
+          .get(opened.session.id) as { count: number }
+      ).count;
+    expect(count("event")).toBe(1);
+    expect(count("event_fts")).toBe(1);
+
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until(
+      (frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 2) &&
+        frames.some((frame) => frame.type === "removed" && frame.sessionId === opened.session.id),
+    );
+    expect(getSession(opened.db, opened.session.id)).toBeUndefined();
+    expect(count("event")).toBe(0);
+    expect(count("event_fts")).toBe(0);
+  });
+
+  it("keeps the session when host deletion fails, and allows a retry", async () => {
+    let fail = true;
+    const opened = await open({
+      wrapHost: (client) => failingDelete(client, () => fail),
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    await prompt(wire, opened.session.id, 2);
+    await untilEvent(wire, (event) => event.type === "permission");
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "prompt", text: "later" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "ok" && frame.id === 3));
+    const before = opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events;
+
+    wire.send({
+      type: "command",
+      id: 4,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 4));
+    expect(wire.of("error").find((frame) => frame.id === 4)?.error).toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("could not delete"),
+    });
+    expect(wire.of("removed")).toEqual([]);
+    expect(getSession(opened.db, opened.session.id)?.status).toBe("exited");
+    expect(opened.log.page({ sessionId: opened.session.id, limit: MAX_PAGE }).events).toEqual(
+      expect.arrayContaining(before),
+    );
+    expect(listQueue(opened.db, opened.session.id)).toHaveLength(1);
+    expect(existsSync(opened.host.logPath(opened.session.id))).toBe(true);
+
+    fail = false;
+    wire.send({
+      type: "command",
+      id: 5,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until(
+      (frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 5) &&
+        frames.some((frame) => frame.type === "removed" && frame.sessionId === opened.session.id),
+    );
+    expect(getSession(opened.db, opened.session.id)).toBeUndefined();
+    expect(listQueue(opened.db, opened.session.id)).toEqual([]);
+    expect(existsSync(opened.host.logPath(opened.session.id))).toBe(false);
+  }, 30_000);
+
+  it("answers a second delete while one is in flight as failed", async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const opened = await open({
+      wrapHost: (client) => heldOp(client, "relay.delete", gate),
+    });
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await opened.host.relay(opened.session.id)?.exited;
+    wire.send({
+      type: "command",
+      id: 3,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 3));
+    expect(wire.of("error").find((frame) => frame.id === 3)?.error).toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("being deleted"),
+    });
+
+    release();
+    await wire.until(
+      (frames) =>
+        frames.some((frame) => frame.type === "ok" && frame.id === 2) &&
+        frames.some((frame) => frame.type === "removed" && frame.sessionId === opened.session.id),
+    );
+    expect(getSession(opened.db, opened.session.id)).toBeUndefined();
+  }, 30_000);
+
+  it("refuses delete while the session is still spawning", async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const opened = await open({
+      spawn: false,
+      wrapHost: (client) => heldOp(client, "relay.spawn", gate),
+    });
+    const wire = await connect(opened.hub);
+    await wire.until((frames) => frames.some((frame) => frame.type === "session"));
+    wire.send({ type: "spawn", id: 1, harness: "pi", cwd: opened.iso.home });
+
+    let spawned: SessionId | undefined;
+    await untilTrue(() => {
+      const row = opened.db
+        .prepare("select id from session where id <> ?")
+        .get(opened.session.id) as { id: SessionId } | undefined;
+      spawned = row?.id;
+      return spawned !== undefined;
+    });
+    const newId = spawned as SessionId;
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: newId,
+      command: { type: "delete" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+    expect(wire.of("error").find((frame) => frame.id === 2)?.error).toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("still starting"),
+    });
+    expect(getSession(opened.db, newId)).toBeDefined();
+
+    release();
+    await wire.until((frames) =>
+      frames.some((frame) => frame.type === "spawned" && frame.id === 1),
+    );
+    expect(getSession(opened.db, newId)).toBeDefined();
+  }, 30_000);
+
+  it("refuses to delete when the hostd cannot remove the raw log", async () => {
+    const opened = await open({ hostVersions: [2] });
+    const wire = await following(opened.hub, opened.session.id);
+    wire.send({
+      type: "command",
+      id: 2,
+      sessionId: opened.session.id,
+      command: { type: "delete" },
+    });
+    await wire.until((frames) => frames.some((frame) => frame.type === "error" && frame.id === 2));
+    expect(wire.of("error").find((frame) => frame.id === 2)?.error.code).toBe("unsupported");
+    expect(getSession(opened.db, opened.session.id)).toBeDefined();
+    expect(opened.host.relay(opened.session.id)).toBeDefined();
+    expect(existsSync(opened.host.logPath(opened.session.id))).toBe(true);
+    expect(wire.of("removed")).toEqual([]);
+  }, 30_000);
+});
+
 describe("answering a card", () => {
   // An answer is a frame written down the relay with no reply of its own: if the id is not a card
   // this session is waiting on, the agent has nothing to settle and the words vanish without a
@@ -1329,10 +1620,12 @@ describe("answering a card", () => {
     expect(await opened.hub.sweepIdle(Date.now())).toEqual([opened.session.id]);
   }, 20_000);
 
-  it("refuses a keystroke or a long prompt on a hostd that would mishandle it", async () => {
-    // A protocol 1 hostd logs an unlogged frame in full, and hands the agent each part of a long
-    // frame as a line of its own.
-    const opened = await open({ registry: new HarnessRegistry([terminalPi]), hostVersions: [1] });
+  it("sends an unlogged keystroke and a split prompt to the previous-protocol hostd", async () => {
+    const opened = await open({
+      registry: new HarnessRegistry([terminalPi]),
+      hostVersions: [PROTOCOL_VERSION - 1],
+    });
+    expect(opened.client.protocolVersion).toBe(PROTOCOL_VERSION - 1);
     const wire = await connect(opened.hub);
 
     wire.send({
@@ -1351,24 +1644,15 @@ describe("answering a card", () => {
         images: [{ mimeType: "image/png", data: "iVBORw0KGgo=".repeat(30_000) }],
       },
     });
-    wire.send({
-      type: "command",
-      id: 3,
-      sessionId: opened.session.id,
-      command: { type: "prompt", text: "short" },
-    });
     await wire.until((frames) =>
-      [1, 2, 3].every((id) =>
-        frames.some((frame) => (frame.type === "error" || frame.type === "ok") && frame.id === id),
-      ),
+      [1, 2].every((id) => frames.some((frame) => frame.type === "ok" && frame.id === id)),
     );
 
-    expect(wire.of("error").map((frame) => frame.id)).toEqual([1, 2]);
-    // The short prompt fits one record, which a protocol 1 hostd handles, so it still goes down.
     await untilTrue(() => inputFrames(opened).length > 0);
-    expect(inputFrames(opened).map((record) => "dir" in record && record.data)).toEqual([
-      expect.stringContaining('"short"'),
-    ]);
+    const records = inputFrames(opened);
+    expect(records.some((record) => "unlogged" in record && record.unlogged)).toBe(true);
+    expect(records.some((record) => "more" in record && record.more)).toBe(true);
+    expect(readFileSync(opened.host.logPath(opened.session.id), "utf8")).not.toContain("hunter2");
   }, 30_000);
 
   it("refuses a terminal's command and grid for a harness that is not a terminal", async () => {

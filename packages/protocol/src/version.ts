@@ -8,8 +8,9 @@
  * was upgraded.
  *
  * 2: `relay.input` takes `unlogged`. A version 1 relay would log the bytes of such a frame.
+ * 3: `relay.delete` removes a session's raw log on the host. A version 2 hostd has no such op.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** The versions a peer at `current` speaks, newest first: N, and N-1 when there is one. */
 export function supportedProtocolVersions(current: number = PROTOCOL_VERSION): number[] {
