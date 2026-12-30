@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { piArgv, piHarness } from "@stigmergy-dev/harness-pi";
 import { readDescriptor, relayPaths } from "@stigmergy-dev/hostd";
-import { contentHash, type SessionId } from "@stigmergy-dev/protocol";
+import { contentHash, PROTOCOL_VERSION, type SessionId } from "@stigmergy-dev/protocol";
 import { type Isolation, useIsolation } from "@stigmergy-dev/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -72,8 +72,8 @@ function rawLogContains(sessionId: SessionId, needle: string): boolean {
 describe("upgrading hostd", () => {
   it("keeps a running session on the old hostd and routes new sessions to the new one", async () => {
     iso = useIsolation();
-    const oldBundle = await bundleFor(1);
-    const newBundle = await bundleFor(2);
+    const oldBundle = await bundleFor(PROTOCOL_VERSION - 1);
+    const newBundle = await bundleFor(PROTOCOL_VERSION);
     const oldEnsured = await ensureHostd({ ssh: "desk", bundle: oldBundle, env: iso.env });
     const oldPort = Number(new URL(oldEnsured.descriptor.url).port);
     const oldLink = await connectSshHost({
@@ -106,12 +106,12 @@ describe("upgrading hostd", () => {
     router.setCurrent(newLink);
     await router.bindSessions();
 
-    expect(router.protocolVersion).toBe(2);
-    expect(router.protocolVersionFor(oldRow.id)).toBe(1);
+    expect(router.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(router.protocolVersionFor(oldRow.id)).toBe(PROTOCOL_VERSION - 1);
     expect(alive(oldEnsured.descriptor.pid)).toBe(true);
     expect(alive(next.descriptor.pid)).toBe(true);
 
-    // The old session still receives input through the old hostd (its own version 1).
+    // The old session still receives input through the old hostd (its own version).
     await router.request("relay.input", {
       sessionId: oldRow.id,
       frame: JSON.stringify({ type: "prompt", message: "old survives" }),
@@ -156,8 +156,8 @@ describe("upgrading hostd", () => {
 
   it("connects a restarted hub to the old hostd that still holds a running session", async () => {
     iso = useIsolation();
-    const oldBundle = await bundleFor(1);
-    const newBundle = await bundleFor(2);
+    const oldBundle = await bundleFor(PROTOCOL_VERSION - 1);
+    const newBundle = await bundleFor(PROTOCOL_VERSION);
     const first = await connectRemoteHost({ ssh: "desk", bundle: oldBundle, env: iso.env });
     const db = openDatabase(join(iso.dir, "hub.db"));
     closers.push(() => db.close());
@@ -174,13 +174,13 @@ describe("upgrading hostd", () => {
 
     const second = await connectRemoteHost({ ssh: "desk", bundle: newBundle, env: iso.env });
     closers.push(() => second.router.close());
-    expect(second.router.protocolVersion).toBe(2);
-    expect(second.router.protocolVersionFor(oldRow.id)).toBe(1);
+    expect(second.router.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(second.router.protocolVersionFor(oldRow.id)).toBe(PROTOCOL_VERSION - 1);
     expect(alive(oldPid)).toBe(true);
     expect(alive(second.descriptor.pid)).toBe(true);
 
-    // A link to the new hostd alone learns the old relay's version from its own `relay.list`,
-    // so the hub would refuse a version-2-only input to that relay.
+    // A link to the new hostd alone still learns the old relay's version from its own
+    // `relay.list`, so the hub routes that session through the old version's rules.
     const currentOnly = await connectSshHost({
       ssh: "desk",
       port: Number(new URL(second.descriptor.url).port),
@@ -192,7 +192,7 @@ describe("upgrading hostd", () => {
     const fallback = new HostRouter({ current: currentOnly });
     closers.push(() => fallback.close());
     await fallback.bindSessions();
-    expect(fallback.protocolVersionFor(oldRow.id)).toBe(1);
+    expect(fallback.protocolVersionFor(oldRow.id)).toBe(PROTOCOL_VERSION - 1);
     await second.router.request("relay.input", {
       sessionId: oldRow.id,
       frame: JSON.stringify({ type: "prompt", message: "still here" }),
@@ -207,8 +207,8 @@ describe("upgrading hostd", () => {
 
   it("releases the old link when the hub stops an idle session", async () => {
     iso = useIsolation();
-    const oldBundle = await bundleFor(1);
-    const newBundle = await bundleFor(2);
+    const oldBundle = await bundleFor(PROTOCOL_VERSION - 1);
+    const newBundle = await bundleFor(PROTOCOL_VERSION);
     const first = await connectRemoteHost({ ssh: "desk", bundle: oldBundle, env: iso.env });
     const db = openDatabase(join(iso.dir, "hub.db"));
     closers.push(() => db.close());

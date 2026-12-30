@@ -22,6 +22,7 @@ let {
   opened,
   onopen,
   onclose,
+  ondelete = () => {},
   harnesses,
   onspawn,
   onmodels,
@@ -32,6 +33,8 @@ let {
   onopen: (sessionId: SessionId) => void;
   /** Stop the session's agent; its card and transcript stay in the list. */
   onclose: (sessionId: SessionId) => void;
+  /** Delete the session and its transcript for good, after the operator confirms. */
+  ondelete?: (sessionId: SessionId) => void;
   harnesses: HarnessInfo[];
   onspawn: (harness: HarnessName, cwd: string, options?: SpawnOptions) => Promise<void>;
   /** The models a harness last reported, for the sheet that opens before a session exists. */
@@ -89,6 +92,18 @@ function closeSession(session: SessionInfo): void {
     return;
   }
   onclose(session.id);
+}
+
+/** Delete a session after confirming: this removes its transcript and raw log for good. */
+function deleteSession(session: SessionInfo): void {
+  const terminal = drives(session.capabilities, "terminal");
+  const detail = terminal
+    ? `Delete ${session.title}? This permanently removes its transcript and raw log and stops its shell and running processes.`
+    : session.status !== "exited"
+      ? `Delete ${session.title}? This permanently removes its transcript and raw log and stops its agent.`
+      : `Delete ${session.title}? This permanently removes its transcript and raw log.`;
+  if (!window.confirm(detail)) return;
+  ondelete(session.id);
 }
 
 async function submit(): Promise<void> {
@@ -238,6 +253,13 @@ async function submit(): Promise<void> {
             onclick={() => closeSession(session)}
           >Close</button>
         {/if}
+        <button
+          type="button"
+          class="delete"
+          data-testid="delete-session"
+          aria-label="Delete {session.title} for good"
+          onclick={() => deleteSession(session)}
+        >Delete</button>
       </li>
     {/each}
   </ul>
@@ -359,7 +381,8 @@ async function submit(): Promise<void> {
     padding: 0.5rem 0.65rem;
   }
 
-  .close {
+  .close,
+  .delete {
     flex: 0 0 auto;
     font-size: 0.75rem;
     padding: 0.3rem 0.5rem;

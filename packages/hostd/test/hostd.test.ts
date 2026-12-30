@@ -20,6 +20,7 @@ import {
   type HostdDescriptor,
   hostdDescriptorPath,
   readHostdDescriptor,
+  relayPaths,
 } from "../src/index.ts";
 
 // The real hostd, as a process: loopback, a token, and the fake pi for anything that needs an
@@ -256,6 +257,38 @@ describe("hostd", () => {
     await expect(hostd.client.call("relay.stop", { sessionId })).rejects.toMatchObject({
       code: "not-found",
     });
+  });
+
+  it("deletes a stopped relay's raw log and refuses to delete a live one", async () => {
+    isolation = useIsolation();
+    const hostd = await start();
+    const sessionId = mintSessionId("test");
+    await hostd.client.call("relay.spawn", {
+      sessionId,
+      argv: ["pi"],
+      cwd: isolation.dir,
+    });
+    const paths = relayPaths(sessionId, isolation.env);
+    expect(existsSync(paths.rawLog)).toBe(true);
+    expect(existsSync(paths.log)).toBe(true);
+
+    await expect(hostd.client.call("relay.delete", { sessionId })).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(existsSync(paths.rawLog)).toBe(true);
+
+    await hostd.client.call("relay.stop", { sessionId });
+    await waitFor(
+      async () => (await hostd.client.call("relay.list", {})).length === 0,
+      "the relay to exit",
+    );
+    expect(await hostd.client.call("relay.delete", { sessionId })).toEqual({ deleted: true });
+    expect(existsSync(paths.rawLog)).toBe(false);
+    expect(existsSync(paths.log)).toBe(false);
+    expect(await hostd.client.call("relay.delete", { sessionId })).toEqual({ deleted: false });
+    await expect(
+      hostd.client.request("relay.read", { sessionId, after: 0 }).result,
+    ).rejects.toMatchObject({ code: "not-found" });
   });
 
   it("installs a companion by hash and runs it as the agent", async () => {

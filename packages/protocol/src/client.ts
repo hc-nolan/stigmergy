@@ -31,6 +31,11 @@ export type ClientCommand =
    * the status becomes `exited` with one notice saying why.
    */
   | { type: "close" }
+  /**
+   * Remove the session for good: stop any live agent, delete the host's raw log and erase the row,
+   * its events and its search entries. Hub-owned, like `close`; the client confirms first.
+   */
+  | { type: "delete" }
   | { type: "permission"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   /** Answer a `question` event: every question, or `cancel` to decline it. */
   | { type: "answer"; id: string; answers?: QuestionAnswer[]; cancel?: boolean }
@@ -165,6 +170,8 @@ export type HubFrame =
   | { type: "event"; sessionId: SessionId; event: StoredEvent }
   /** The session's row, whole. Live state: broadcast on change, never stored. */
   | { type: "session"; session: SessionInfo }
+  /** The session is gone: drop its card, tab and cached state. Broadcast to every connection. */
+  | { type: "removed"; sessionId: SessionId }
   /** The harnesses this hub may spawn, from hostd's inventory. Sent after `hello`. */
   | { type: "harnesses"; items: HarnessInfo[] }
   /** The whole queue, not a delta, so a client never reconciles an edit. Never stored. */

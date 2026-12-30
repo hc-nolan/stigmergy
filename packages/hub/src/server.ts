@@ -93,6 +93,7 @@ import {
 import type { HarnessRegistry } from "./registry.ts";
 import {
   createSession,
+  deleteSession,
   getSession,
   listSessions,
   MAX_LIST,
@@ -168,6 +169,9 @@ const MODE_REQUEST_MS = 30_000;
  */
 const UNLOGGED_INPUT_VERSION = 2;
 
+/** The first hostd protocol with `relay.delete`, which removes a session's raw log on the host. */
+const RELAY_DELETE_VERSION = 3;
+
 /** The largest grid a spawn may ask for, in character cells. */
 const MAX_GRID_COLS = 500;
 const MAX_GRID_ROWS = 300;
@@ -182,6 +186,7 @@ export type HostConnection = RelayReader &
   RelayWriter &
   HostSpawn &
   HostStop &
+  HostDelete &
   CompanionInstallHost &
   RoutedHost;
 
@@ -222,6 +227,15 @@ export interface HostStop {
     op: "relay.stop",
     params: { sessionId: SessionId },
   ): { result: Promise<{ stopped: boolean }> };
+}
+
+/** Removing a deleted session's raw log on the host, once its relay is gone. */
+export interface HostDelete {
+  request(
+    op: "relay.delete",
+    params: { sessionId: SessionId },
+  ): { result: Promise<{ deleted: boolean }> };
+  request(op: "relay.list", params: Record<string, never>): { result: Promise<RelayInfo[]> };
 }
 
 /** The two operations a spawn and its harness list need beyond the driver's read. */
@@ -390,6 +404,10 @@ class Hub implements HubServer {
   readonly #stranded = new Set<SessionId>();
   /** Sessions whose close is stopping the process, so a second close adds no second notice. */
   readonly #closingSessions = new Set<SessionId>();
+  /** Sessions whose spawn is still starting, so delete does not race the relay being created. */
+  readonly #spawning = new Set<SessionId>();
+  /** Sessions whose delete is in flight, so a second delete does nothing twice. */
+  readonly #deletingSessions = new Set<SessionId>();
   /** Minutes of quiet before an idle agent is stopped; `0` never is. */
   readonly #idleCloseMinutes: number;
   /** The sweep's timer, when it runs. */
@@ -954,6 +972,10 @@ class Hub implements HubServer {
       this.#send(connection, errorFrame(id, "not-found", `no session ${sessionId}`));
       return;
     }
+    if (this.#deletingSessions.has(sessionId)) {
+      this.#send(connection, errorFrame(id, "failed", "the session is being deleted"));
+      return;
+    }
     // Visibility is about the connection showing this session, not about the agent: the hub owns it
     // and no harness is asked.
     if (command.type === "visibility") {
@@ -976,6 +998,11 @@ class Hub implements HubServer {
     // harness.
     if (command.type === "close") {
       await this.#close(connection, id, session);
+      return;
+    }
+    // Deleting removes the session and its transcript for good, so the hub owns it too.
+    if (command.type === "delete") {
+      await this.#delete(connection, id, session);
       return;
     }
     const harness = this.#registry.get(session.harness);
@@ -1180,6 +1207,7 @@ class Hub implements HubServer {
       harness: harness.name,
       cwd,
     });
+    this.#spawning.add(session.id);
 
     const request: SpawnRequest = {
       sessionId: session.id,
@@ -1208,6 +1236,7 @@ class Hub implements HubServer {
       setSessionStatus(this.#db, session.id, "error");
       this.#broadcastSessionToAll(session.id);
       this.#send(connection, errorFrame(id, "unsupported", describe(error)));
+      this.#spawning.delete(session.id);
       return;
     }
 
@@ -1241,6 +1270,7 @@ class Hub implements HubServer {
           // The relay is already gone, or the host refused while the row stays as close left it.
         }
         this.#send(connection, { type: "spawned", id, sessionId: session.id });
+        this.#spawning.delete(session.id);
         return;
       }
       this.#drivers.set(session.id, this.#startDriver(session));
@@ -1253,6 +1283,8 @@ class Hub implements HubServer {
         this.#broadcastSessionToAll(session.id);
       }
       this.#send(connection, errorFrame(id, "failed", describe(error)));
+    } finally {
+      this.#spawning.delete(session.id);
     }
   }
 
@@ -2007,6 +2039,111 @@ class Hub implements HubServer {
     }
   }
 
+  // Deleting from the client ---------------------------------------------------------------------
+
+  /**
+   * Delete a session for good. A live agent is stopped first; the host raw log goes next, and the
+   * hub row last, so a failed host delete leaves the row and transcript for the operator to retry.
+   */
+  async #delete(connection: Connection, id: number, session: SessionRecord): Promise<void> {
+    const spoken = this.#host.protocolVersion;
+    if (spoken === undefined || spoken < RELAY_DELETE_VERSION) {
+      this.#send(
+        connection,
+        errorFrame(
+          id,
+          "unsupported",
+          `this host's hostd speaks protocol ${spoken ?? "unknown"}, which cannot delete a session's raw log; update hostd first`,
+        ),
+      );
+      return;
+    }
+    if (this.#spawning.has(session.id)) {
+      this.#send(
+        connection,
+        errorFrame(
+          id,
+          "failed",
+          "the session is still starting; try deleting it again in a moment",
+        ),
+      );
+      return;
+    }
+    this.#deletingSessions.add(session.id);
+    try {
+      const current = getSession(this.#db, session.id);
+      if (current === undefined) {
+        this.#send(connection, errorFrame(id, "not-found", `no session ${session.id}`));
+        return;
+      }
+      if (current.status !== "exited") {
+        const stopped = await this.#stopAgent(current, "closed before deletion");
+        if (!stopped) {
+          const after = getSession(this.#db, session.id);
+          if (after !== undefined && after.status !== "exited") {
+            throw new Error("the session's agent is still being stopped; try deleting again");
+          }
+        }
+      }
+      // An exited session may still have a finished driver in the map. Stop it and drop it so no
+      // loop can commit after the row is gone.
+      const driver = this.#drivers.get(session.id);
+      await driver?.stop();
+      this.#drivers.delete(session.id);
+      // Route the host delete through the current hostd, not an older link kept for the session.
+      this.#host.sessionEnded?.(session.id);
+      await this.#waitRelayGone(session.id);
+      await this.#host.request("relay.delete", { sessionId: session.id }).result;
+      deleteSession(this.#db, session.id);
+      this.#forgetSession(session.id);
+      const removed: HubFrame = { type: "removed", sessionId: session.id };
+      for (const client of this.#connections) {
+        if (client.welcomed) this.#send(client, removed);
+      }
+      this.#send(connection, { type: "ok", id });
+    } finally {
+      this.#deletingSessions.delete(session.id);
+    }
+  }
+
+  /**
+   * Wait for a stopped relay process to finish cleaning up: its `stop` answers when the agent
+   * ends, and the relay drops its descriptor a moment later. Deleting before then would see a live
+   * descriptor and be refused.
+   */
+  async #waitRelayGone(sessionId: SessionId): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const relays = await this.#host.request("relay.list", {}).result;
+      if (!relays.some((relay) => relay.sessionId === sessionId)) return;
+      if (Date.now() >= deadline) throw new Error(`the relay for ${sessionId} did not exit`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  /** Drop every in-memory fact about a session whose row is gone. */
+  #forgetSession(sessionId: SessionId): void {
+    this.#drivers.delete(sessionId);
+    this.#activity.delete(sessionId);
+    this.#clearActivityTimer(sessionId);
+    this.#turnStarted.delete(sessionId);
+    this.#options.delete(sessionId);
+    this.#discovering.delete(sessionId);
+    this.#discoverAgain.delete(sessionId);
+    this.#pendingCards.delete(sessionId);
+    this.#caughtUp.delete(sessionId);
+    this.#flushing.delete(sessionId);
+    this.#stranded.delete(sessionId);
+    this.#closingSessions.delete(sessionId);
+    this.#modeRequests.delete(sessionId);
+    this.#writes.delete(sessionId);
+    this.#followers.delete(sessionId);
+    for (const connection of this.#connections) {
+      connection.cursor.delete(sessionId);
+      if (connection.visibility?.sessionId === sessionId) delete connection.visibility;
+    }
+  }
+
   // Closing from the client -----------------------------------------------------------------------
 
   /**
@@ -2199,6 +2336,8 @@ const REQUIRED_CAPABILITY: Record<ClientCommand["type"], Capability | undefined>
   abort: "abort",
   // Closing is the hub's own: it stops the relay every session has, whatever the harness can do.
   close: undefined,
+  // Deleting is the hub's own: it stops the relay, deletes its raw log and erases the row.
+  delete: undefined,
   permission: "permissions",
   answer: "questions",
   mode: "permissionModes",

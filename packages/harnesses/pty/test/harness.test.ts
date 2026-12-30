@@ -14,6 +14,7 @@ const EVERY_COMMAND: Record<ClientCommand["type"], ClientCommand> = {
   queueSteer: { type: "queueSteer", id: "q" },
   abort: { type: "abort" },
   close: { type: "close" },
+  delete: { type: "delete" },
   permission: { type: "permission", id: "p" },
   answer: { type: "answer", id: "a" },
   mode: { type: "mode", mode: "plan" },

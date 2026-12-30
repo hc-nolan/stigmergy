@@ -204,18 +204,20 @@ function listed(overrides: Partial<SessionInfo> = {}): SessionInfo {
 function list(sessions: SessionInfo[]) {
   const onopen = vi.fn();
   const onclose = vi.fn();
+  const ondelete = vi.fn();
   render(SessionList, {
     props: {
       sessions,
       opened: undefined,
       onopen,
       onclose,
+      ondelete,
       harnesses: HARNESSES,
       onspawn: async () => {},
       onmodels: async () => MODELS,
     },
   });
-  return { onopen, onclose };
+  return { onopen, onclose, ondelete };
 }
 
 describe("closing a session from its card", () => {
@@ -253,6 +255,38 @@ describe("closing a session from its card", () => {
   it("offers no close control on a session that already exited", () => {
     list([listed({ status: "exited" })]);
     expect(screen.queryByTestId("close-session")).toBeNull();
+  });
+});
+
+describe("deleting a session from its card", () => {
+  it("asks first and never opens the session", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onopen, ondelete } = list([listed()]);
+    await fireEvent.click(screen.getByTestId("delete-session"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("permanently removes"));
+    expect(ondelete).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    await fireEvent.click(screen.getByTestId("delete-session"));
+    expect(ondelete).toHaveBeenCalledWith("box:11111111-1111-4111-8111-111111111111");
+    expect(onopen).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it("says a running agent or terminal stops too", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { ondelete } = list([
+      listed({ status: "running", busy: true, capabilities: ["terminal"] }),
+    ]);
+    await fireEvent.click(screen.getByTestId("delete-session"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("stops its shell"));
+    expect(ondelete).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it("offers delete on a session that already exited", () => {
+    list([listed({ status: "exited" })]);
+    expect(screen.getByTestId("delete-session")).not.toBeNull();
   });
 });
 

@@ -3,7 +3,7 @@
 // (relays, raw logs, companions) belongs to the FakeHost and outlives any one connection, so a
 // test can drop the hub's connection and connect again, as a restarted hub would.
 
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { HostdSide, HubConnection } from "@stigmergy-dev/hostd";
 import {
@@ -138,9 +138,13 @@ export class FakeHost {
         return (await this.#spawn(raw, ctx)).info();
       case "relay.list":
         record(raw);
-        return this.relays.map((relay) => relay.info());
+        return this.relays
+          .filter((relay) => relay.info().exit === undefined)
+          .map((relay) => relay.info());
       case "relay.stop":
         return { stopped: await this.#relay(raw).stop() };
+      case "relay.delete":
+        return this.#delete(raw);
       case "relay.input": {
         const params = record(raw);
         const frame = params.frame;
@@ -186,6 +190,25 @@ export class FakeHost {
     const relay = this.#relays.get(sessionId);
     if (!relay) throw new HostdFailure("not-found", `no relay for ${sessionId}`);
     return relay;
+  }
+
+  #delete(raw: unknown): { deleted: boolean } {
+    const sessionId = record(raw).sessionId;
+    if (!isSessionId(sessionId)) throw badParams("sessionId must be a session id");
+    const relay = this.#relays.get(sessionId);
+    if (relay && relay.info().exit === undefined) {
+      throw new HostdFailure("failed", `${sessionId} still has a relay; stop it before deleting`);
+    }
+    const logPath = this.logPath(sessionId);
+    let deleted = false;
+    if (relay) {
+      deleted = relay.remove();
+      this.#relays.delete(sessionId);
+    } else if (existsSync(logPath)) {
+      rmSync(logPath, { force: true });
+      deleted = true;
+    }
+    return { deleted };
   }
 
   async #spawn(raw: unknown, ctx: OpContext): Promise<FakeRelay> {

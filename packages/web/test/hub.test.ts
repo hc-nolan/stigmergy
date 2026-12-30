@@ -434,6 +434,50 @@ describe("tabs", () => {
     expect(client.opened).toBeUndefined();
   });
 
+  it("drops a deleted session's card, tab, transcript and queue", async () => {
+    const { client, socket } = await connected();
+    const row = (id: SessionId): void =>
+      socket.answer({
+        type: "session",
+        session: {
+          id,
+          host: "box",
+          harness: "pi",
+          capabilities: [],
+          cwd: "/work",
+          title: id.slice(-4),
+          createdAt: 1,
+          status: "idle",
+          busy: false,
+        },
+      });
+    row(SESSION);
+    row(OTHER);
+    tabHub(socket, { [SESSION]: [notice(1, "one")] });
+    await client.open(SESSION);
+    await client.open(OTHER);
+    socket.answer({
+      type: "queue",
+      sessionId: SESSION,
+      items: [{ id: "q1", text: "waiting", createdAt: 1 }],
+    });
+    expect(client.sessions.map((session) => session.id)).toEqual([SESSION, OTHER]);
+    expect(client.transcript(SESSION).events).toHaveLength(1);
+    expect(client.queue(SESSION)).toHaveLength(1);
+
+    socket.answer({ type: "removed", sessionId: SESSION });
+    expect(client.sessions.map((session) => session.id)).toEqual([OTHER]);
+    expect(client.tabs).toEqual([OTHER]);
+    expect(client.opened).toBe(OTHER);
+    expect(client.transcript(SESSION).events).toEqual([]);
+    expect(client.queue(SESSION)).toEqual([]);
+
+    socket.answer({ type: "removed", sessionId: OTHER });
+    expect(client.sessions).toEqual([]);
+    expect(client.tabs).toEqual([]);
+    expect(client.opened).toBeUndefined();
+  });
+
   it("reads a terminal session from its first event and follows from its newest", async () => {
     const { client, socket } = await connected();
     socket.answer({
